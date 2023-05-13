@@ -1,0 +1,57 @@
+name: Deploy mdBook Docs
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/**"
+      - ".github/workflows/deploy-docs.yml"
+permissions:
+  contents: write # To push a branch
+  pull-requests: write # To create a PR from that branch
+env:
+  CARGO_TERM_COLOR: "always"
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: "sccache"
+  # RUSTDOCFLAGS: "--default-theme=ayu"
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - uses: mozilla-actions/sccache-action@v0.0.4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo install mdbook mdbook-tabs mdbook-admonish
+      - run: mdbook build docs && mdbook test docs
+      - name: Build Cargo Docs for Workspace
+        run: |
+          cargo doc --workspace --no-deps --document-private-items
+          mkdir -p docs/api
+          mv target/doc/* docs/api/
+      - name: Set Default Dark Theme to 'ayu'
+        run: |
+          STORAGE_FILE=$(find "docs/api/static.files" -name 'storage-*.js')
+          if [ -f "$STORAGE_FILE" ]; then
+            sed -i 's/const darkTheme=getSettingValue("preferred-dark-theme")||"dark";/const darkTheme=getSettingValue("preferred-dark-theme")||"ayu";/' "$STORAGE_FILE"
+          else
+            echo "Warning: storage-*.js file not found!"
+          fi
+      - name: Merge All Docs into a Single Directory
+        run: |
+          mkdir -p docs-deploy
+          cp -r docs/book/* docs-deploy/   # Copy mdBook output
+          cp -r docs/api docs-deploy/      # Copy Cargo Docs
+      - uses: JamesIves/github-pages-deploy-action@4.1.7
+        with:
+          branch: gh-pages # Deploy to GitHub Pages branch
+          folder: docs-deploy # Deploy everything
+          target-folder: docs/
