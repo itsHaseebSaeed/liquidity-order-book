@@ -1667,6 +1667,7 @@ dependencies = [
  "lb-quoter",
  "lb-router",
  "liquidity-book",
+ "primitive-types 0.13.1",
  "proptest",
  "rand",
  "schemars 0.8.22",

@@ -13,5 +13,6 @@ mod oracle;
 mod pair;
 mod quoter;
 mod router;
+mod sequences;
 
 mod multitests;
