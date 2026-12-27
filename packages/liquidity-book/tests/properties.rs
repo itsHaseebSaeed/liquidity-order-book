@@ -496,6 +496,7 @@ proptest! {
         let part = one.scalar_mul_div_basis_point_round_down(share).unwrap();
         prop_assert_eq!(w(part.decode_x()), w(a) * w(share) / 10_000);
         prop_assert_eq!(w(part.decode_y()), w(b) * w(share) / 10_000);
+        prop_assert_eq!(one.scalar_mul_div_basis_point_round_down(10_000).unwrap(), one);
         prop_assert!(one.scalar_mul_div_basis_point_round_down(10_001 + share).is_err());
     }
 
