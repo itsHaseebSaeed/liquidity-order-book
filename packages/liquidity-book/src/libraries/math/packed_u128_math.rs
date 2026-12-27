@@ -613,13 +613,12 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn test_sub_alt_panic() {
-        // Underflow Test Case
+    fn test_sub_alt_underflow() {
         let bytes1 = Bytes32::encode(0, 0);
-        // This should panic
-        // TODO: not anymore
-        let _result = Bytes32::sub_alt(&bytes1, 10, 20);
+        assert_eq!(
+            Bytes32::sub_alt(&bytes1, 10, 20),
+            Err(PackedUint128MathError::SubUnderflow)
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ use super::{
     math::{sample_math::OracleSample, u256x256_math::addmod},
     pair_parameter_helper::PairParameters,
 };
-use cosmwasm_std::Storage;
+use cosmwasm_std::{StdError, Storage};
 use ethnum::U256;
 use secret_toolkit::{serialization::Bincode2, storage::WithoutIter};
 use std::cmp::Ordering::{Equal, Greater, Less};
@@ -39,289 +39,7 @@ impl From<OracleError> for StdError {
     }
 }
 
-/// This represents a fixed-size storage for 65535 samples,
-/// where each sample is a 32-byte (256-bit) value.
-// #[derive(Serialize, Deserialize)]
-// pub struct Oracle {
-//     pub samples: HashMap<u16, OracleSample>,
-// }
-
 pub const MAX_SAMPLE_LIFETIME: u8 = 120; //seconds
-
-// impl Oracle {
-//     /// Modifier to check that the oracle id is valid.
-//     fn check_oracle_id(oracle_id: u16) -> Result<(), OracleError> {
-//         if oracle_id == 0 {
-//             return Err(OracleError::InvalidOracleId);
-//         }
-//
-//         Ok(())
-//     }
-//
-//     /// Returns the sample at the given oracleId.
-//     pub fn get_sample(&self, oracle_id: u16) -> Result<OracleSample, OracleError> {
-//         Self::check_oracle_id(oracle_id)?;
-//
-//         // TODO - Should this return a default sample if there is None? or an Error?
-//         match self.samples.get(&(oracle_id - 1)) {
-//             Some(sample) => Ok(*sample),
-//             None => Ok(OracleSample::default()),
-//         }
-//     }
-//
-//     /// Returns the active sample (Bytes32) and the active size (u16) of the oracle.
-//     pub fn get_active_sample_and_size(
-//         &self,
-//         oracle_id: u16,
-//     ) -> Result<(OracleSample, u16), OracleError> {
-//         let active_sample = self.get_sample(oracle_id)?;
-//         let mut active_size = OracleSample::get_oracle_length(&active_sample);
-//
-//         if oracle_id != active_size {
-//             active_size = OracleSample::get_oracle_length(&self.get_sample(active_size)?);
-//             active_size = if oracle_id > active_size {
-//                 oracle_id
-//             } else {
-//                 active_size
-//             };
-//         }
-//
-//         Ok((active_sample, active_size))
-//     }
-//
-//     /// Returns the sample at the given timestamp. If the timestamp is not in the oracle, it returns the closest sample.
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `oracle_id` - The oracle id
-//     /// * `look_up_timestamp` - The timestamp to look up
-//     ///
-//     /// # Returns
-//     ///
-//     /// * `last_update` - The last update timestamp
-//     /// * `cumulative_id` - The cumulative id
-//     /// * `cumulative_volatility` - The cumulative volatility
-//     /// * `cumulative_bin_crossed` - The cumulative bin crossed
-//     pub fn get_sample_at(
-//         &self,
-//         oracle_id: u16,
-//         look_up_timestamp: u64,
-//     ) -> Result<(u64, u64, u64, u64), OracleError> {
-//         let (active_sample, active_size) = self.get_active_sample_and_size(oracle_id)?;
-//
-//         if OracleSample::get_sample_last_update(&self.samples[&(oracle_id % active_size)])
-//             > look_up_timestamp
-//         {
-//             return Err(OracleError::LookUpTimestampTooOld);
-//         }
-//
-//         let mut last_update = OracleSample::get_sample_last_update(&active_sample);
-//         if last_update <= look_up_timestamp {
-//             return Ok((
-//                 last_update,
-//                 OracleSample::get_cumulative_id(&active_sample),
-//                 OracleSample::get_cumulative_volatility(&active_sample),
-//                 OracleSample::get_cumulative_bin_crossed(&active_sample),
-//             ));
-//         } else {
-//             last_update = look_up_timestamp;
-//         }
-//         let (prev_sample, next_sample) =
-//             self.binary_search(oracle_id, look_up_timestamp, active_size)?;
-//         let weight_prev = next_sample.get_sample_last_update() - look_up_timestamp;
-//         let weight_next = look_up_timestamp - prev_sample.get_sample_last_update();
-//
-//         let (cumulative_id, cumulative_volatility, cumulative_bin_crossed) =
-//             OracleSample::get_weighted_average(prev_sample, next_sample, weight_prev, weight_next);
-//
-//         Ok((
-//             last_update,
-//             cumulative_id,
-//             cumulative_volatility,
-//             cumulative_bin_crossed,
-//         ))
-//     }
-//
-//     /// Binary search to find the 2 samples surrounding the given timestamp.
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `oracle` - The oracle
-//     /// * `oracleId` - The oracle id
-//     /// * `look_up_timestamp` - The timestamp to look up
-//     /// * `length` - The oracle length
-//     ///
-//     /// # Returns
-//     ///
-//     /// * `prev_sample` - The previous sample
-//     /// * `next_sample` - The next sample
-//     pub fn binary_search(
-//         &self,
-//         oracle_id: u16,
-//         look_up_timestamp: u64,
-//         length: u16,
-//     ) -> Result<(OracleSample, OracleSample), OracleError> {
-//         let mut oracle_id = oracle_id;
-//         let mut low = 0;
-//         let mut high = length - 1;
-//
-//         // TODO: not sure if it's ok to initialize these at 0
-//         let mut sample = OracleSample::default();
-//         let mut sample_last_update = 0u64;
-//
-//         let start_id = oracle_id; // oracleId is 1-based
-//
-//         while low <= high {
-//             let mid = ((low as u32 + high as u32) >> 1) as u16;
-//
-//             oracle_id = ((start_id as u32 + mid as u32) % (length as u32)) as u16;
-//
-//             sample = *self
-//                 .samples
-//                 .get(&oracle_id)
-//                 .unwrap_or(&OracleSample::default());
-//
-//             sample_last_update = sample.get_sample_last_update();
-//
-//             match sample_last_update.cmp(&look_up_timestamp) {
-//                 Ordering::Greater => high = mid - 1,
-//                 Ordering::Less => low = mid + 1,
-//                 Ordering::Equal => return Ok((sample, sample)),
-//             }
-//         }
-//
-//         if look_up_timestamp < sample_last_update {
-//             if oracle_id == 0 {
-//                 oracle_id = length;
-//             }
-//
-//             let prev_sample = *self
-//                 .samples
-//                 .get(&(oracle_id - 1))
-//                 .unwrap_or(&OracleSample::default());
-//
-//             Ok((prev_sample, sample))
-//         } else {
-//             oracle_id = addmod(oracle_id.into(), U256::ONE, length.into()).as_u16();
-//
-//             let next_sample = *self
-//                 .samples
-//                 .get(&oracle_id)
-//                 .unwrap_or(&OracleSample::default());
-//
-//             Ok((sample, next_sample))
-//         }
-//     }
-//
-//     /// Sets the sample at the given oracle_id.
-//     pub fn set_sample(&mut self, oracle_id: u16, sample: OracleSample) -> Result<(), OracleError> {
-//         Self::check_oracle_id(oracle_id)?;
-//
-//         self.samples.insert(oracle_id - 1, sample);
-//
-//         Ok(())
-//     }
-//
-//     /// Updates the oracle and returns the updated pair parameters.
-//     pub fn update(
-//         &mut self,
-//         time: &Timestamp,
-//         mut parameters: PairParameters,
-//         active_id: u32, // this is the new active_id
-//     ) -> Result<PairParameters, OracleError> {
-//         let mut oracle_id = parameters.get_oracle_id();
-//         if oracle_id == 0 {
-//             return Ok(parameters);
-//         }
-//
-//         let sample = self.get_sample(oracle_id)?;
-//
-//         let mut created_at = sample.get_sample_creation();
-//         let last_updated_at = created_at + sample.get_sample_lifetime() as u64;
-//
-//         if time.seconds() > last_updated_at {
-//             let (cumulative_id, cumulative_volatility, cumulative_bin_crossed) = sample.update(
-//                 time.seconds() - last_updated_at,
-//                 parameters.get_active_id(), // this gets the current active_id
-//                 parameters.get_volatility_accumulator(),
-//                 parameters.get_delta_id(active_id),
-//             );
-//
-//             let length = sample.get_oracle_length();
-//             let lifetime = time.seconds() - created_at;
-//
-//             if lifetime > MAX_SAMPLE_LIFETIME as u64 {
-//                 oracle_id = (oracle_id % length) + 1;
-//                 created_at = time.seconds();
-//             }
-//
-//             let new_sample = OracleSample::encode(
-//                 length,
-//                 cumulative_id,
-//                 cumulative_volatility,
-//                 cumulative_bin_crossed,
-//                 lifetime as u8,
-//                 created_at,
-//             );
-//
-//             self.set_sample(oracle_id, new_sample)?;
-//
-//             parameters.set_oracle_id(oracle_id);
-//
-//             return Ok(parameters);
-//         }
-//
-//         Ok(parameters)
-//     }
-//
-//     /// Increases the oracle length.
-//     pub fn increase_length(
-//         &mut self,
-//         oracle_id: u16,
-//         new_length: u16,
-//     ) -> Result<&mut Self, OracleError> {
-//         let sample = self.get_sample(oracle_id)?;
-//         let length = sample.get_oracle_length();
-//
-//         if length >= new_length {
-//             return Err(OracleError::NewLengthTooSmall);
-//         }
-//
-//         let last_sample = if length == oracle_id {
-//             sample
-//         } else if length == 0 {
-//             OracleSample::default()
-//         } else {
-//             self.get_sample(length)?
-//         };
-//
-//         let mut active_size = last_sample.get_oracle_length();
-//         active_size = if oracle_id > active_size {
-//             oracle_id
-//         } else {
-//             active_size
-//         };
-//
-//         for i in length..new_length {
-//             // NOTE: I think what this does is encode the active_size as the oracle_length (16 bits)
-//             // in each of the newly added samples... the rest of the sample values are empty.
-//             self.samples
-//                 .insert(i, OracleSample(U256::from(active_size).to_le_bytes()));
-//         }
-//
-//         // I think this is a fancy way of changing the length of the current sample.
-//         // It's confusing looking because we don't have methods for pow or bitOR for bytes32,
-//         // so we have to convert to U256 and back.
-//         let new_sample =
-//             (U256::from_le_bytes(sample.0) ^ U256::from(length)) | U256::from(new_length);
-//
-//         self.set_sample(oracle_id, OracleSample(new_sample.to_le_bytes()))?;
-//
-//         Ok(self)
-//     }
-// }
-
-use cosmwasm_std::StdError;
 
 pub trait OracleMap {
     fn check_oracle_id(oracle_id: u16) -> Result<(), StdError>;
@@ -435,27 +153,11 @@ impl OracleMap for secret_toolkit::storage::Keymap<'_, u16, OracleSample, Bincod
         }
         let (prev_sample, next_sample) =
             self.binary_search(storage, oracle_id, look_up_timestamp, active_size)?;
-        println!("look_up_timestamp: {:?}", look_up_timestamp);
-        println!(
-            "next_sample last update: {:?}",
-            next_sample.get_sample_last_update()
-        );
-        println!(
-            "prev_sample last update: {:?}",
-            prev_sample.get_sample_last_update()
-        );
-        println!(
-            "prev_sample creation: {:?}",
-            prev_sample.get_sample_creation()
-        );
         let weight_prev = next_sample.get_sample_last_update() - look_up_timestamp;
         let weight_next = look_up_timestamp - prev_sample.get_sample_last_update();
-        println!("weight_prev: {:?}", weight_prev);
-        println!("weight_next: {:?}", weight_next);
 
         let (cumulative_id, cumulative_volatility, cumulative_bin_crossed) =
             OracleSample::get_weighted_average(prev_sample, next_sample, weight_prev, weight_next);
-        println!("cumulative_id: {:?}", cumulative_id);
 
         Ok((
             last_update,
@@ -549,11 +251,12 @@ impl OracleMap for secret_toolkit::storage::Keymap<'_, u16, OracleSample, Bincod
             );
 
             let length = sample.get_oracle_length();
-            let lifetime = time - created_at;
+            let mut lifetime = time - created_at;
 
             if lifetime > MAX_SAMPLE_LIFETIME as u64 {
                 oracle_id = (oracle_id % length) + 1;
                 created_at = time;
+                lifetime = 0;
             }
 
             let new_sample = OracleSample::encode(
@@ -561,7 +264,7 @@ impl OracleMap for secret_toolkit::storage::Keymap<'_, u16, OracleSample, Bincod
                 cumulative_id,
                 cumulative_volatility,
                 cumulative_bin_crossed,
-                lifetime as u8,
+                lifetime as u8, // at most MAX_SAMPLE_LIFETIME
                 created_at,
             );
 
@@ -619,268 +322,18 @@ impl OracleMap for secret_toolkit::storage::Keymap<'_, u16, OracleSample, Bincod
     }
 }
 
-impl OracleMap for secret_storage_plus::Map<'_, u16, OracleSample> {
-    /// Modifier to check that the oracle id is valid.
-    fn check_oracle_id(oracle_id: u16) -> Result<(), StdError> {
-        if oracle_id == 0 {
-            return Err(OracleError::InvalidOracleId.into());
-        }
-
-        Ok(())
-    }
-
-    /// Returns the sample at the given oracleId.
-    fn get_sample(&self, storage: &dyn Storage, oracle_id: u16) -> Result<OracleSample, StdError> {
-        Self::check_oracle_id(oracle_id)?;
-
-        Ok(self.load(storage, oracle_id - 1).unwrap_or_default())
-    }
-
-    fn get_active_sample_and_size(
-        &self,
-        storage: &dyn Storage,
-        oracle_id: u16,
-    ) -> Result<(OracleSample, u16), StdError> {
-        let active_sample = self.get_sample(storage, oracle_id)?;
-        let mut active_size = active_sample.get_oracle_length();
-
-        if oracle_id != active_size {
-            active_size = self.get_sample(storage, active_size)?.get_oracle_length();
-            active_size = if oracle_id > active_size {
-                oracle_id
-            } else {
-                active_size
-            };
-        }
-
-        Ok((active_sample, active_size))
-    }
-
-    fn get_sample_at(
-        &self,
-        storage: &dyn Storage,
-        oracle_id: u16,
-        look_up_timestamp: u64,
-    ) -> Result<(u64, u64, u64, u64), StdError> {
-        let (active_sample, active_size) = self.get_active_sample_and_size(storage, oracle_id)?;
-
-        // if OracleSample::get_sample_last_update(&self.samples[&(oracle_id % active_size)])
-        if self
-            .load(storage, oracle_id % active_size)
-            .unwrap_or_default()
-            .get_sample_last_update()
-            > look_up_timestamp
-        {
-            return Err(StdError::generic_err(
-                OracleError::LookUpTimestampTooOld.to_string(),
-            ));
-        }
-
-        let mut last_update = active_sample.get_sample_last_update();
-        if last_update <= look_up_timestamp {
-            return Ok((
-                last_update,
-                active_sample.get_cumulative_id(),
-                active_sample.get_cumulative_volatility(),
-                active_sample.get_cumulative_bin_crossed(),
-            ));
-        } else {
-            last_update = look_up_timestamp;
-        }
-        let (prev_sample, next_sample) =
-            self.binary_search(storage, oracle_id, look_up_timestamp, active_size)?;
-        println!("look_up_timestamp: {:?}", look_up_timestamp);
-        println!(
-            "next_sample last update: {:?}",
-            next_sample.get_sample_last_update()
-        );
-        println!(
-            "prev_sample last update: {:?}",
-            prev_sample.get_sample_last_update()
-        );
-        println!(
-            "prev_sample creation: {:?}",
-            prev_sample.get_sample_creation()
-        );
-        let weight_prev = next_sample.get_sample_last_update() - look_up_timestamp;
-        let weight_next = look_up_timestamp - prev_sample.get_sample_last_update();
-        println!("weight_prev: {:?}", weight_prev);
-        println!("weight_next: {:?}", weight_next);
-
-        let (cumulative_id, cumulative_volatility, cumulative_bin_crossed) =
-            OracleSample::get_weighted_average(prev_sample, next_sample, weight_prev, weight_next);
-        println!("cumulative_id: {:?}", cumulative_id);
-
-        Ok((
-            last_update,
-            cumulative_id,
-            cumulative_volatility,
-            cumulative_bin_crossed,
-        ))
-    }
-
-    fn binary_search(
-        &self,
-        storage: &dyn Storage,
-        mut oracle_id: u16,
-        look_up_timestamp: u64,
-        length: u16,
-    ) -> Result<(OracleSample, OracleSample), StdError> {
-        let mut low = U256::ZERO;
-        let mut high = U256::from(length - 1);
-
-        let mut sample = OracleSample::default();
-        let mut sample_last_update = 0;
-
-        let start_id = U256::from(oracle_id); // oracleId is 1-based
-        while low <= high {
-            let mid: U256 = (low + high) >> 1;
-
-            // TODO: check if this is the best way to do this
-            oracle_id = addmod(start_id, mid, length.into()).as_u16();
-
-            sample = self.load(storage, oracle_id).unwrap_or_default();
-            sample_last_update = sample.get_sample_last_update();
-
-            match sample_last_update.cmp(&look_up_timestamp) {
-                Greater => high = mid - 1,
-                Less => low = mid + 1,
-                Equal => return Ok((sample, sample)),
-            }
-        }
-
-        if look_up_timestamp < sample_last_update {
-            if oracle_id == 0 {
-                oracle_id = length;
-            }
-
-            let prev_sample = self.load(storage, oracle_id - 1).unwrap_or_default();
-
-            Ok((prev_sample, sample))
-        } else {
-            oracle_id = addmod(oracle_id.into(), U256::ONE, length.into()).as_u16();
-
-            let next_sample = self.load(storage, oracle_id).unwrap_or_default();
-
-            Ok((sample, next_sample))
-        }
-    }
-
-    fn set_sample(
-        &self,
-        storage: &mut dyn Storage,
-        oracle_id: u16,
-        sample: OracleSample,
-    ) -> Result<(), StdError> {
-        Self::check_oracle_id(oracle_id)?;
-
-        self.save(storage, oracle_id - 1, &sample)
-    }
-
-    fn update_oracle(
-        &self,
-        storage: &mut dyn Storage,
-        time: u64,
-        mut parameters: PairParameters,
-        active_id: u32, // this is the new active_id
-    ) -> Result<PairParameters, StdError> {
-        let mut oracle_id = parameters.get_oracle_id();
-        if oracle_id == 0 {
-            return Ok(parameters);
-        }
-
-        let sample = self.get_sample(storage, oracle_id)?;
-
-        let mut created_at = sample.get_sample_creation();
-        let last_updated_at = created_at + sample.get_sample_lifetime() as u64;
-
-        if time > last_updated_at {
-            let (cumulative_id, cumulative_volatility, cumulative_bin_crossed) = sample.update(
-                time - last_updated_at,
-                parameters.get_active_id(), // this gets the current active_id
-                parameters.get_volatility_accumulator(),
-                parameters.get_delta_id(active_id),
-            );
-
-            let length = sample.get_oracle_length();
-            let lifetime = time - created_at;
-
-            if lifetime > MAX_SAMPLE_LIFETIME as u64 {
-                oracle_id = (oracle_id % length) + 1;
-                created_at = time;
-            }
-
-            let new_sample = OracleSample::encode(
-                length,
-                cumulative_id,
-                cumulative_volatility,
-                cumulative_bin_crossed,
-                lifetime as u8,
-                created_at,
-            );
-
-            self.set_sample(storage, oracle_id, new_sample)?;
-
-            parameters.set_oracle_id(oracle_id);
-
-            return Ok(parameters);
-        }
-
-        Ok(parameters)
-    }
-
-    fn increase_length(
-        &self,
-        storage: &mut dyn Storage,
-        oracle_id: u16,
-        new_length: u16,
-    ) -> Result<(), StdError> {
-        let sample = self.get_sample(storage, oracle_id)?;
-        let length = sample.get_oracle_length();
-
-        if length >= new_length {
-            return Err(StdError::generic_err(
-                OracleError::NewLengthTooSmall.to_string(),
-            ));
-        }
-
-        let last_sample = if length == oracle_id {
-            sample
-        } else if length == 0 {
-            OracleSample::default()
-        } else {
-            self.get_sample(storage, length)?
-        };
-
-        let mut active_size = last_sample.get_oracle_length();
-        active_size = if oracle_id > active_size {
-            oracle_id
-        } else {
-            active_size
-        };
-
-        // New samples are initialized and stored. The only information they contain is the length of the oracle.
-        for i in length..new_length {
-            self.save(storage, i, &OracleSample::from(active_size))?;
-        }
-
-        let new_sample =
-            OracleSample::from((U256::from(sample) ^ U256::from(length)) | U256::from(new_length));
-
-        self.set_sample(storage, oracle_id, new_sample)?;
-
-        Ok(())
-    }
-}
-
-// TODO: All tests need to be modified to use a secret_storage_plus::Map somehow.
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::libraries::math::encoded::MASK_UINT20;
     use cosmwasm_std::testing::mock_dependencies;
-    use secret_storage_plus::Map;
+    use secret_toolkit::storage::{Keymap, KeymapBuilder};
+
+    type Map = Keymap<'static, u16, OracleSample, Bincode2, WithoutIter>;
+
+    fn new_oracle() -> Map {
+        KeymapBuilder::new(b"oracle").without_iter().build()
+    }
 
     // Helper function to bound a value within a range
     fn bound<T: Ord>(value: T, min: T, max: T) -> T {
@@ -897,7 +350,7 @@ mod tests {
     fn test_set_and_get_sample() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         // TODO: Replace with random values for fuzz testing
         let oracle_id: u16 = 1;
@@ -913,7 +366,7 @@ mod tests {
     fn test_revert_set_and_get_sample() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         let oracle_id: u16 = 0;
         let sample = OracleSample([0u8; 32]);
@@ -939,7 +392,7 @@ mod tests {
     fn test_set_and_get_sample_edge_cases() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         // Test with maximum oracle_id value for u16
         let max_oracle_id: u16 = u16::MAX;
@@ -986,7 +439,7 @@ mod tests {
     fn test_binary_search_simple() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         let sample1 = OracleSample::encode(3, 1, 2, 3, 0, 0);
         let sample2 = OracleSample::encode(3, 2, 3, 4, 0, 10);
@@ -1025,7 +478,7 @@ mod tests {
     fn test_binary_search_circular() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         let sample1 = OracleSample::encode(3, 1, 2, 3, 3, 30);
         let sample2 = OracleSample::encode(3, 2, 3, 4, 9, 10);
@@ -1061,7 +514,7 @@ mod tests {
     fn test_revert_binary_search() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         let sample1 = OracleSample::encode(3, 1, 2, 3, 0, 30);
         let sample2 = OracleSample::encode(3, 2, 3, 4, 5, 10);
@@ -1130,7 +583,7 @@ mod tests {
     fn test_binary_search_simple_edge_cases() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         // 1. Minimum Length
         let sample_min = OracleSample::encode(1, 1, 2, 3, 0, 0);
@@ -1149,7 +602,7 @@ mod tests {
         // 2. Maximum Timestamp
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         // FIXME: needs to be u40::MAX instead
         let max_timestamp: u64 = u64::MAX;
@@ -1195,7 +648,7 @@ mod tests {
     fn test_get_sample_at_fully_initialized() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         let sample1 = OracleSample::encode(3, 40, 50, 60, 3, 30); // sample at timestamp 0 got overriden
         let sample2 = OracleSample::encode(3, 20, 30, 40, 5, 10);
@@ -1262,7 +715,7 @@ mod tests {
     fn test_update_delta_ts_lower_than_2_minutes() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         // Populate inputs struct (you may want to fuzz these values)
         let mut inputs = UpdateInputs {
@@ -1357,7 +810,7 @@ mod tests {
     fn test_update_delta_ts_greater_than_2_minutes() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         // Populate inputs struct (you may want to fuzz these values)
         let inputs = UpdateInputs {
@@ -1461,7 +914,7 @@ mod tests {
     fn test_increase_oracle_length() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         // Random lengths, you may want to fuzz these values.
         let length = 3;
@@ -1471,25 +924,9 @@ mod tests {
 
         oracle.increase_length(storage, oracle_id, length).unwrap();
 
-        println!(
-            "{:#?}",
-            oracle
-                .get_sample(storage, oracle_id)
-                .unwrap()
-                .get_oracle_length()
-        );
-
         oracle
             .increase_length(storage, oracle_id, new_length)
             .unwrap();
-
-        println!(
-            "{:#?}",
-            oracle
-                .get_sample(storage, oracle_id)
-                .unwrap()
-                .get_oracle_length()
-        );
 
         assert_eq!(
             oracle
@@ -1502,7 +939,7 @@ mod tests {
 
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         // Random lengths, you may want to fuzz these values.
         let length = u16::MAX - 1;
@@ -1529,7 +966,7 @@ mod tests {
     fn test_revert_increase_oracle_length() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
-        let oracle: Map<u16, OracleSample> = Map::new("oracle");
+        let oracle = new_oracle();
 
         // Random lengths, you may want to fuzz these values.
         let length = 3;

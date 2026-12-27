@@ -3,6 +3,7 @@
 //!
 //! Helper library used for full precision calculations.
 
+use super::bit_math::BitMath;
 use ethnum::U256;
 use primitive_types::{U128, U512};
 use std::ops::BitXor;
@@ -84,6 +85,9 @@ pub enum U256x256MathError {
     #[error("U256x256 Math Error: MulDivOverflow")]
     MulDivOverflow,
 
+    #[error("U256x256 Math Error: Division by zero")]
+    DivisionByZero,
+
     #[error("Value greater than u128")]
     U128Overflow,
 }
@@ -99,6 +103,8 @@ pub trait U256x256Math {
         denominator: U256,
     ) -> Result<U256, U256x256MathError>;
     fn shift_div_round_up(&self, offset: u8, denominator: U256) -> Result<U256, U256x256MathError>;
+    /// Calculates the square root of `self`, rounded down.
+    fn sqrt(&self) -> U256;
     fn _get_mul_prods(x: U256, y: U256) -> Result<(U256, U256), U256x256MathError>;
     fn _get_end_of_div_round_down(
         x: U256,
@@ -170,10 +176,12 @@ impl U256x256Math for U256 {
     ///
     /// * `result` - The result as U256
     fn mul_div_round_up(&self, y: U256, denominator: U256) -> Result<U256, U256x256MathError> {
-        let mut result = Self::mul_div_round_down(self, y, denominator)?;
+        let result = Self::mul_div_round_down(self, y, denominator)?;
 
         if mulmod(*self, y, denominator) != 0 {
-            result += 1;
+            return result
+                .checked_add(U256::ONE)
+                .ok_or(U256x256MathError::MulDivOverflow);
         }
 
         Ok(result)
@@ -247,10 +255,12 @@ impl U256x256Math for U256 {
     ///
     /// * `result` - The result as U256
     fn mul_shift_round_up(&self, y: U256, offset: u8) -> Result<U256, U256x256MathError> {
-        let mut result = Self::mul_shift_round_down(self, y, offset)?;
+        let result = Self::mul_shift_round_down(self, y, offset)?;
 
         if mulmod(*self, y, U256::ONE << offset) != 0 {
-            result += 1;
+            return result
+                .checked_add(U256::ONE)
+                .ok_or(U256x256MathError::MulShiftOverflow);
         }
 
         Ok(result)
@@ -285,7 +295,10 @@ impl U256x256Math for U256 {
         denominator: U256,
     ) -> Result<U256, U256x256MathError> {
         let prod0 = self << offset; // Least significant 256 bits of the product
-        let prod1 = self >> (256 - offset as u16); // Most significant 256 bits of the product
+                                    // Most significant 256 bits of the product. Shifting out all 256 bits leaves nothing.
+        let prod1 = self
+            .checked_shr(256 - u32::from(offset))
+            .unwrap_or(U256::ZERO);
 
         Self::_get_end_of_div_round_down(*self, U256::ONE << offset, denominator, prod0, prod1)
     }
@@ -314,13 +327,33 @@ impl U256x256Math for U256 {
     ///
     /// * `result` - The result as U256
     fn shift_div_round_up(&self, offset: u8, denominator: U256) -> Result<U256, U256x256MathError> {
-        let mut result = Self::shift_div_round_down(self, offset, denominator)?;
+        let result = Self::shift_div_round_down(self, offset, denominator)?;
 
         if mulmod(*self, U256::ONE << offset, denominator) != 0 {
-            result += 1;
+            return result
+                .checked_add(U256::ONE)
+                .ok_or(U256x256MathError::MulDivOverflow);
         }
 
         Ok(result)
+    }
+
+    /// Newton's method, starting from the largest power of two whose square is not above `self`.
+    /// Seven steps are enough for 256 bits. The final minimum corrects the last bit when the
+    /// iteration ends one above the root.
+    fn sqrt(&self) -> U256 {
+        if *self == U256::ZERO {
+            return U256::ZERO;
+        }
+
+        let mut result = U256::ONE << (BitMath::most_significant_bit(*self) >> 1);
+
+        // cannot overflow: both terms stay below 2^255
+        for _ in 0..7 {
+            result = (result + *self / result) >> 1u8;
+        }
+
+        result.min(*self / result)
     }
 
     /// Helper function to return the result of `x * y` as 2 U256
@@ -371,6 +404,10 @@ impl U256x256Math for U256 {
         mut prod1: U256,
     ) -> Result<U256, U256x256MathError> {
         let result: U256;
+
+        if denominator == U256::ZERO {
+            return Err(U256x256MathError::DivisionByZero);
+        }
 
         // Handle non-overflow cases, 256 by 256 division
         if prod1 == 0 {
@@ -441,501 +478,6 @@ impl U256x256Math for U256 {
         }
     }
 }
-
-/// Helper function to return the result of `x * y` as 2 U256
-///
-/// # Arguments
-///
-/// * `x` - The multiplicand as an U256
-/// * `y` - The multiplier as an U256
-///
-/// # Returns
-///
-/// * A tuple containing:
-///   * `prod0` - The least significant 256 bits of the product
-///   * `prod1` - The most significant 256 bits of the product
-fn _get_mul_prods(x: U256, y: U256) -> Result<(U256, U256), U256x256MathError> {
-    // 512-bit multiply [prod1 prod0] = x * y. Compute the product mod 2^256 and mod 2^256 - 1, then use
-    // use the Chinese Remainder Theorem to reconstruct the 512 bit result. The result is stored in two 256
-    // variables such that product = prod1 * 2^256 + prod0.
-
-    let mm = mulmod(x, y, U256::MAX);
-    let prod0 = x.wrapping_mul(y);
-    let prod1 =
-        mm.wrapping_sub(prod0)
-            .wrapping_sub(if mm < prod0 { U256::ONE } else { U256::ZERO });
-
-    Ok((prod0, prod1))
-}
-
-/// Helper function to return the result of `x * y / denominator` with full precision
-///
-///
-/// # Arguments
-///
-/// * `x` - The multiplicand as an uint256 (U256)
-/// * `y` - The multiplier as an uint256 (U256)
-/// * `denominator` - The divisor as an uint256 (U256)
-/// * `prod0` - The least significant 256 bits of the product
-/// * `prod1` - The most significant 256 bits of the product
-///
-/// # Returns
-///
-/// * `result` - The result as an uint256 (U256)
-pub fn _get_end_of_div_round_down(
-    x: U256,
-    y: U256,
-    denominator: U256,
-    mut prod0: U256,
-    mut prod1: U256,
-) -> Result<U256, U256x256MathError> {
-    let result: U256;
-
-    // Handle non-overflow cases, 256 by 256 division
-    if prod1 == 0 {
-        result = prod0 / denominator;
-        Ok(result)
-    } else {
-        // Make sure the result is less than 2^256. Also prevents denominator == 0
-        if prod1 >= denominator {
-            return Err(U256x256MathError::MulDivOverflow);
-        }
-
-        // Make division exact by subtracting the remainder from [prod1 prod0].
-
-        // Compute remainder using mulmod.
-        let remainder = mulmod(x, y, denominator);
-
-        // Subtract 256 bit number from 512 bit number.
-        if remainder > prod0 {
-            prod1 = prod1.wrapping_sub(U256::ONE)
-        }
-        prod0 = prod0.wrapping_sub(remainder);
-
-        // Factor powers of two out of denominator and compute largest power of two divisor of denominator. Always >= 1
-        // See https://cs.stackexchange.com/q/138556/92363
-
-        // Does not overflow because the denominator cannot be zero at this stage in the function
-        let mut lpotdod = denominator & (!denominator + U256::ONE);
-        // println!("lpotdod 0: {:#?}", lpotdod);
-
-        // Divide denominator by lpotdod.
-        let denominator = denominator / lpotdod;
-
-        // Divide [prod1 prod0] by lpotdod.
-        let prod0 = prod0 / lpotdod;
-
-        // Flip lpotdod such that it is 2^256 / lpotdod. If lpotdod is zero, then it becomes one
-
-        lpotdod = (U256::ZERO.wrapping_sub(lpotdod) / lpotdod).wrapping_add(U256::ONE);
-
-        // Shift in bits from prod1 into prod0
-        let prod0 = prod0 | (prod1.wrapping_mul(lpotdod));
-        // println!("prod0 bit-shifted: {:#?}", prod0);
-
-        // Invert denominator mod 2^256. Now that denominator is an odd number, it has an inverse modulo 2^256 such
-        // that denominator * inv = 1 mod 2^256. Compute the inverse by starting with a seed that is correct for
-        // four bits. That is, denominator * inv = 1 mod 2^4
-        let mut inverse = U256::from(3u8).wrapping_mul(denominator).bitxor(2);
-
-        // Use the Newton-Raphson iteration to improve the precision. Thanks to Hensel's lifting lemma, this also works
-        // in modular arithmetic, doubling the correct bits in each step
-        inverse =
-            inverse.wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^8
-        inverse =
-            inverse.wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^16
-        inverse =
-            inverse.wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^32
-        inverse =
-            inverse.wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^64
-        inverse =
-            inverse.wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^128
-        inverse =
-            inverse.wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^256
-
-        // Because the division is now exact we can divide by multiplying with the modular inverse of denominator.
-        // This will give us the correct result modulo 2^256. Since the preconditions guarantee that the outcome is
-        // less than 2^256, this is the final result. We don't need to compute the high bits of the result and prod1
-        // is no longer required.
-        result = prod0.wrapping_mul(inverse);
-
-        Ok(result)
-    }
-}
-
-// pub struct U256x256Math;
-//
-// impl U256x256Math {
-//     /// Calculates `floor(x*y/denominator)` with full precision.
-//     /// The result will be rounded down.
-//     ///
-//     /// Credit to Remco Bloemen under MIT license https://xn--2-umb.com/21/muldiv
-//     ///
-//     /// # Requirements
-//     ///
-//     /// - The denominator cannot be zero
-//     /// - The result must fit within U256
-//     ///
-//     /// # Caveats
-//     ///
-//     /// - This function does not work with fixed-point numbers
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `x` The multiplicand as U256
-//     /// * `y` The multiplier as U256
-//     /// * `denominator` - The divisor as U256
-//     ///
-//     /// # Returns
-//     ///
-//     /// * `result` - The result as U256
-//     pub fn mul_div_round_down(
-//         x: U256,
-//         y: U256,
-//         denominator: U256,
-//     ) -> Result<U256, U256x256MathError> {
-//         // Edge case where all three values are equal (not sure why this would ever happen)
-//         if x == y && y == denominator {
-//             return Ok(x);
-//         }
-//
-//         let (prod0, prod1) = Self::_get_mul_prods(x, y)?;
-//
-//         let result = Self::_get_end_of_div_round_down(x, y, denominator, prod0, prod1)?;
-//
-//         Ok(result)
-//     }
-//
-//     /// Calculates `ceil(x*y/denominator)` with full precision.
-//     /// The result will be rounded up.
-//     ///
-//     /// Credit to Remco Bloemen under MIT license https://xn--2-umb.com/21/muldiv
-//     ///
-//     /// # Requirements
-//     ///
-//     /// - The denominator cannot be zero
-//     /// - The result must fit within U256
-//     ///
-//     /// # Caveats
-//     ///
-//     /// - This function does not work with fixed-point numbers
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `x` The multiplicand as U256
-//     /// * `y` The multiplier as U256
-//     /// * `denominator` - The divisor as U256
-//     ///
-//     /// # Returns
-//     ///
-//     /// * `result` - The result as U256
-//     pub fn mul_div_round_up(
-//         x: U256,
-//         y: U256,
-//         denominator: U256,
-//     ) -> Result<U256, U256x256MathError> {
-//         let mut result = Self::mul_div_round_down(x, y, denominator)?;
-//
-//         if mulmod(x, y, denominator) != 0 {
-//             result += 1;
-//         }
-//
-//         Ok(result)
-//     }
-//
-//     fn mulmod_2(a: Uint256, b: Uint256, modulus: Uint256) -> Uint256 {
-//         if modulus.is_zero() {
-//             return Uint256::zero();
-//         }
-//         ((a.full_mul(b)) % Uint512::from(modulus))
-//             .try_into()
-//             .expect("this should always work")
-//     }
-//     pub fn mul_div_round_up_2(
-//         x: Uint256,
-//         y: Uint256,
-//         denominator: Uint256,
-//     ) -> Result<Uint256, U256x256MathError> {
-//         let mut result = x.multiply_ratio(y, denominator);
-//
-//         if Self::mulmod_2(x, y, denominator) != Uint256::zero() {
-//             result += Uint256::one();
-//         }
-//
-//         Ok(result)
-//     }
-//
-//     /// Calculates `floor(x * y / 2**offset)` with full precision.
-//     /// The result will be rounded down.
-//     ///
-//     /// Credit to Remco Bloemen under MIT license https://xn--2-umb.com/21/muldiv
-//     ///
-//     /// # Requirements
-//     ///
-//     /// - The offset needs to be strictly lower than 256
-//     /// - The result must fit within U256
-//     ///
-//     /// # Caveats
-//     ///
-//     /// - This function does not work with fixed-point numbers
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `x` The multiplicand as U256
-//     /// * `y` The multiplier as U256
-//     /// * `offset` - The number of bits to shift x as u8
-//     /// * `denominator` - The divisor as U256
-//     ///
-//     /// # Returns
-//     ///
-//     /// * `result` - The result as U256
-//     pub fn mul_shift_round_down(x: U256, y: U256, offset: u8) -> Result<U256, U256x256MathError> {
-//         let (prod0, prod1) = Self::_get_mul_prods(x, y)?;
-//         let mut result = U256::new(0);
-//
-//         if prod0 != 0 {
-//             result = prod0 >> offset;
-//         }
-//         if prod1 != 0 {
-//             // Make sure the result is less than 2^256.
-//             if prod1 >= U256::ONE << offset {
-//                 return Err(U256x256MathError::MulShiftOverflow);
-//             }
-//
-//             result += prod1 << (256u16 - offset as u16);
-//         }
-//
-//         Ok(result)
-//     }
-//
-//     /// Calculates `floor(x * y / 2**offset)` with full precision.
-//     /// The result will be rounded up.
-//     ///
-//     /// Credit to Remco Bloemen under MIT license https://xn--2-umb.com/21/muldiv
-//     ///
-//     /// # Requirements
-//     ///
-//     /// - The offset needs to be strictly lower than 256
-//     /// - The result must fit within U256
-//     ///
-//     /// # Caveats
-//     ///
-//     /// - This function does not work with fixed-point numbers
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `x` The multiplicand as U256
-//     /// * `y` The multiplier as U256
-//     /// * `offset` - The number of bits to shift x as u8
-//     /// * `denominator` - The divisor as U256
-//     ///
-//     /// # Returns
-//     ///
-//     /// * `result` - The result as U256
-//     pub fn mul_shift_round_up(x: U256, y: U256, offset: u8) -> Result<U256, U256x256MathError> {
-//         let mut result = Self::mul_shift_round_down(x, y, offset)?;
-//
-//         if mulmod(x, y, U256::ONE << offset) != 0 {
-//             result += 1;
-//         }
-//
-//         Ok(result)
-//     }
-//
-//     /// Calculates `floor(x << offset / y)` with full precision.
-//     /// The result will be rounded down.
-//     ///
-//     /// Credit to Remco Bloemen under MIT license https://xn--2-umb.com/21/muldiv
-//     ///
-//     /// # Requirements
-//     ///
-//     /// - The offset needs to be strictly lower than 256
-//     /// - The result must fit within U256
-//     ///
-//     /// # Caveats
-//     ///
-//     /// - This function does not work with fixed-point numbers
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `x` The multiplicand as U256
-//     /// * `offset` - The number of bits to shift x as u8
-//     /// * `denominator` - The divisor as U256
-//     ///
-//     /// # Returns
-//     ///
-//     /// * `result` - The result as U256
-//     pub fn shift_div_round_down(
-//         x: U256,
-//         offset: u8,
-//         denominator: U256,
-//     ) -> Result<U256, U256x256MathError> {
-//         let prod0 = x << offset; // Least significant 256 bits of the product
-//         let prod1 = x >> (256u16 - offset as u16); // Most significant 256 bits of the product
-//         let result =
-//             Self::_get_end_of_div_round_down(x, U256::ONE << offset, denominator, prod0, prod1)?;
-//
-//         Ok(result)
-//     }
-//
-//     /// Calculates `ceil(x << offset / y)` with full precision.
-//     /// The result will be rounded up.
-//     ///
-//     /// Credit to Remco Bloemen under MIT license https://xn--2-umb.com/21/muldiv
-//     ///
-//     /// # Requirements
-//     ///
-//     /// - The offset needs to be strictly lower than 256
-//     /// - The result must fit within U256
-//     ///
-//     /// # Caveats
-//     ///
-//     /// - This function does not work with fixed-point numbers
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `x` The multiplicand as U256
-//     /// * `offset` - The number of bits to shift x as u8
-//     /// * `denominator` - The divisor as U256
-//     ///
-//     /// # Returns
-//     ///
-//     /// * `result` - The result as U256
-//     pub fn shift_div_round_up(
-//         x: U256,
-//         offset: u8,
-//         denominator: U256,
-//     ) -> Result<U256, U256x256MathError> {
-//         let mut result = Self::shift_div_round_down(x, offset, denominator)?;
-//
-//         if mulmod(x, U256::ONE << offset, denominator) != 0 {
-//             result += 1;
-//         }
-//
-//         Ok(result)
-//     }
-//
-//     /// Helper function to return the result of `x * y` as 2 U256
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `x` - The multiplicand as an U256
-//     /// * `y` - The multiplier as an U256
-//     ///
-//     /// # Returns
-//     ///
-//     /// * A tuple containing:
-//     ///   * `prod0` - The least significant 256 bits of the product
-//     ///   * `prod1` - The most significant 256 bits of the product
-//     fn _get_mul_prods(x: U256, y: U256) -> Result<(U256, U256), U256x256MathError> {
-//         // 512-bit multiply [prod1 prod0] = x * y. Compute the product mod 2^256 and mod 2^256 - 1, then use
-//         // use the Chinese Remainder Theorem to reconstruct the 512 bit result. The result is stored in two 256
-//         // variables such that product = prod1 * 2^256 + prod0.
-//
-//         let mm = mulmod(x, y, U256::MAX);
-//         let prod0 = x.wrapping_mul(y);
-//         let prod1 =
-//             mm.wrapping_sub(prod0)
-//                 .wrapping_sub(if mm < prod0 { U256::ONE } else { U256::ZERO });
-//
-//         Ok((prod0, prod1))
-//     }
-//
-//     /// Helper function to return the result of `x * y / denominator` with full precision
-//     ///
-//     ///
-//     /// # Arguments
-//     ///
-//     /// * `x` - The multiplicand as an uint256 (U256)
-//     /// * `y` - The multiplier as an uint256 (U256)
-//     /// * `denominator` - The divisor as an uint256 (U256)
-//     /// * `prod0` - The least significant 256 bits of the product
-//     /// * `prod1` - The most significant 256 bits of the product
-//     ///
-//     /// # Returns
-//     ///
-//     /// * `result` - The result as an uint256 (U256)
-//     pub fn _get_end_of_div_round_down(
-//         x: U256,
-//         y: U256,
-//         denominator: U256,
-//         mut prod0: U256,
-//         mut prod1: U256,
-//     ) -> Result<U256, U256x256MathError> {
-//         let result: U256;
-//
-//         // Handle non-overflow cases, 256 by 256 division
-//         if prod1 == 0 {
-//             result = prod0 / denominator;
-//             Ok(result)
-//         } else {
-//             // Make sure the result is less than 2^256. Also prevents denominator == 0
-//             if prod1 >= denominator {
-//                 return Err(U256x256MathError::MulDivOverflow);
-//             }
-//
-//             // Make division exact by subtracting the remainder from [prod1 prod0].
-//
-//             // Compute remainder using mulmod.
-//             let remainder = mulmod(x, y, denominator);
-//
-//             // Subtract 256 bit number from 512 bit number.
-//             if remainder > prod0 {
-//                 prod1 = prod1.wrapping_sub(U256::ONE)
-//             }
-//             prod0 = prod0.wrapping_sub(remainder);
-//
-//             // Factor powers of two out of denominator and compute largest power of two divisor of denominator. Always >= 1
-//             // See https://cs.stackexchange.com/q/138556/92363
-//
-//             // Does not overflow because the denominator cannot be zero at this stage in the function
-//             let mut lpotdod = denominator & (!denominator + U256::ONE);
-//             // println!("lpotdod 0: {:#?}", lpotdod);
-//
-//             // Divide denominator by lpotdod.
-//             let denominator = denominator / lpotdod;
-//
-//             // Divide [prod1 prod0] by lpotdod.
-//             let prod0 = prod0 / lpotdod;
-//
-//             // Flip lpotdod such that it is 2^256 / lpotdod. If lpotdod is zero, then it becomes one
-//
-//             lpotdod = (U256::ZERO.wrapping_sub(lpotdod) / lpotdod).wrapping_add(U256::ONE);
-//
-//             // Shift in bits from prod1 into prod0
-//             let prod0 = prod0 | (prod1.wrapping_mul(lpotdod));
-//             // println!("prod0 bit-shifted: {:#?}", prod0);
-//
-//             // Invert denominator mod 2^256. Now that denominator is an odd number, it has an inverse modulo 2^256 such
-//             // that denominator * inv = 1 mod 2^256. Compute the inverse by starting with a seed that is correct for
-//             // four bits. That is, denominator * inv = 1 mod 2^4
-//             let mut inverse = U256::from(3u8).wrapping_mul(denominator).bitxor(2);
-//
-//             // Use the Newton-Raphson iteration to improve the precision. Thanks to Hensel's lifting lemma, this also works
-//             // in modular arithmetic, doubling the correct bits in each step
-//             inverse = inverse
-//                 .wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^8
-//             inverse = inverse
-//                 .wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^16
-//             inverse = inverse
-//                 .wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^32
-//             inverse = inverse
-//                 .wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^64
-//             inverse = inverse
-//                 .wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^128
-//             inverse = inverse
-//                 .wrapping_mul(U256::from(2u8).wrapping_sub(denominator.wrapping_mul(inverse))); // inverse mod 2^256
-//
-//             // Because the division is now exact we can divide by multiplying with the modular inverse of denominator.
-//             // This will give us the correct result modulo 2^256. Since the preconditions guarantee that the outcome is
-//             // less than 2^256, this is the final result. We don't need to compute the high bits of the result and prod1
-//             // is no longer required.
-//             result = prod0.wrapping_mul(inverse);
-//
-//             Ok(result)
-//         }
-//     }
-// }
 
 #[cfg(test)]
 mod tests {
@@ -1054,7 +596,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
     fn test_mul_div_round_up_denom_zero() {
         let x = U256::from(1u128);
         let y = U256::from(1u128);

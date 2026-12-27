@@ -23,6 +23,5 @@ serde = { workspace = true }
 serde-json-wasm = { workspace = true }
 thiserror = { workspace = true }
 
-# TODO: get rid of these
-# shade-protocol = { workspace = true }
-secret-storage-plus = { git = "https://github.com/securesecrets/secret-plus-utils", rev = "ca5c1704375c622398811b6339711b52b8dd3ad1" }
+[dev-dependencies]
+proptest = { workspace = true }

@@ -20,7 +20,7 @@ pub const PRECISION: u64 = 1_000_000_000_000_000_000; // 1e18
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
 pub enum LiquidityConfigurationsError {
-    #[error("Liquidity Configurations Error: Distribution must be less than {PRECISION}")]
+    #[error("Liquidity Configurations Error: distributions must not exceed {PRECISION} and the id must fit in 24 bits")]
     InvalidConfig,
 }
 
@@ -49,6 +49,19 @@ impl LiquidityConfigurations {
         Self(config)
     }
 
+    /// Like [`Self::encode_params`], but refuses distributions above 100% and ids above 24 bits.
+    pub fn new(
+        distribution_x: u64,
+        distribution_y: u64,
+        id: u32,
+    ) -> Result<Self, LiquidityConfigurationsError> {
+        if distribution_x > PRECISION || distribution_y > PRECISION || id > MASK_UINT24.as_u32() {
+            return Err(LiquidityConfigurationsError::InvalidConfig);
+        }
+
+        Ok(Self::encode_params(distribution_x, distribution_y, id))
+    }
+
     /**
      * @dev Decode the distributionX, distributionY and id from a single bytes32
      * @param config The encoded config as follows:
@@ -60,17 +73,20 @@ impl LiquidityConfigurations {
      * @return distributionY The distribution of the second token
      * @return id The id of the bin to add the liquidity to
      */
-    pub fn decode_params(config: Bytes32) -> (u64, u64, u32) {
+    pub fn decode_params(config: Bytes32) -> Result<(u64, u64, u32), LiquidityConfigurationsError> {
         let distribution_x = config.decode_uint64(OFFSET_DISTRIBUTION_X);
         let distribution_y = config.decode_uint64(OFFSET_DISTRIBUTION_Y);
         let id = config.decode_uint24(OFFSET_ID);
 
-        // TODO:
-        // if (uint256(config) > type(uint152).max || distributionX > PRECISION || distributionY > PRECISION) {
-        //     revert LiquidityConfigurations__InvalidConfig();
-        // }
+        // only the lowest 152 bits are used
+        if U256::from_le_bytes(config) >> 152u8 != U256::ZERO
+            || distribution_x > PRECISION
+            || distribution_y > PRECISION
+        {
+            return Err(LiquidityConfigurationsError::InvalidConfig);
+        }
 
-        (distribution_x, distribution_y, id)
+        Ok((distribution_x, distribution_y, id))
     }
 
     /// Get the amounts and id from a config and amounts_in.
@@ -92,19 +108,11 @@ impl LiquidityConfigurations {
         &self,
         amounts_in: Bytes32,
     ) -> Result<(Bytes32, u32), LiquidityConfigurationsError> {
-        let (distribution_x, distribution_y, id) = Self::decode_params(self.0);
+        let (distribution_x, distribution_y, id) = Self::decode_params(self.0)?;
 
         let (x1, x2) = PackedUint128Math::decode(&amounts_in);
 
-        // TODO: it could overflow during multiplication?
-
-        // Cannot overflow as
-        // max x1 or x2 = 2^128.
-        // max distribution value= 10^18
-        // PRECISION = 10^18
-
-        // (2^128 * 10^18)/10^18 = 3.4 * 10^38 <  1.157 * 10^77
-
+        // Cannot overflow: 128 bits times at most 10^18 (60 bits), then divided by 10^18.
         let x1 = (U256::from(x1) * U256::from(distribution_x)) / U256::from(PRECISION);
         let x2 = (U256::from(x2) * U256::from(distribution_y)) / U256::from(PRECISION);
 
@@ -120,22 +128,6 @@ mod tests {
     use ethnum::U256;
 
     impl LiquidityConfigurations {
-        pub fn new(
-            distribution_x: u64,
-            distribution_y: u64,
-            id: u32,
-        ) -> Result<Self, LiquidityConfigurationsError> {
-            if (distribution_x > PRECISION) || (distribution_y > PRECISION) {
-                Err(LiquidityConfigurationsError::InvalidConfig)
-            } else {
-                Ok(LiquidityConfigurations::encode_params(
-                    distribution_x,
-                    distribution_y,
-                    id,
-                ))
-            }
-        }
-
         pub fn update_distribution(
             &mut self,
             distribution_x: u64,
@@ -165,7 +157,8 @@ mod tests {
 
         let result = lc.get_amounts_and_id(amounts_in).unwrap();
 
-        let (distribution_x, distribution_y, _id) = LiquidityConfigurations::decode_params(lc.0);
+        let (distribution_x, distribution_y, _id) =
+            LiquidityConfigurations::decode_params(lc.0).unwrap();
 
         let expected_x1_distributed =
             U256::from(1000u128) * U256::from(distribution_x) / U256::from(PRECISION);
@@ -217,7 +210,8 @@ mod tests {
         let result = lc.update_distribution(400_000_000_000_000_000, 400_000_000_000_000_000);
         assert!(result.is_ok());
 
-        let (distribution_x, distribution_y, _id) = LiquidityConfigurations::decode_params(lc.0);
+        let (distribution_x, distribution_y, _id) =
+            LiquidityConfigurations::decode_params(lc.0).unwrap();
         assert_eq!(distribution_x, 400_000_000_000_000_000);
         assert_eq!(distribution_y, 400_000_000_000_000_000);
     }

@@ -20,7 +20,7 @@
 
 use super::{
     constants::*,
-    math::{encoded::*, safe_math::Safe, u24::U24},
+    math::{encoded::*, u24::U24},
 };
 use crate::Bytes32;
 use ethnum::U256;
@@ -267,7 +267,9 @@ impl PairParameters {
         let base_fee = Self::get_base_fee(self, bin_step);
         let variable_fee = Self::get_variable_fee(self, bin_step);
         // TODO: there must be a better way to express this
-        u128::safe128(base_fee + variable_fee, PairParametersError::U128Overflow)
+        base_fee
+            .checked_add(variable_fee)
+            .ok_or(PairParametersError::U128Overflow)
     }
 
     /// Set the oracle id in the encoded pair parameters.
@@ -356,6 +358,7 @@ impl PairParameters {
         if filter_period > decay_period
             || decay_period > MASK_UINT12.as_u16()
             || reduction_factor > BASIS_POINT_MAX
+            || variable_fee_control > MASK_UINT24.as_u32()
             || protocol_share > MAX_PROTOCOL_SHARE
             || max_volatility_accumulator > MASK_UINT20.as_u32()
         {
@@ -454,10 +457,13 @@ impl PairParameters {
             false => id_reference - active_id,
         };
 
-        let vol_acc = self.get_volatility_reference() + delta_id * BASIS_POINT_MAX as u32;
+        // 24 bits times 10_000 needs more than 32 bits
+        let vol_acc = u64::from(self.get_volatility_reference())
+            + u64::from(delta_id) * u64::from(BASIS_POINT_MAX);
 
-        let max_vol_acc = self.get_max_volatility_accumulator();
-        let vol_acc = std::cmp::min(vol_acc, max_vol_acc);
+        // the maximum is a u20, so the result fits in 32 bits
+        let max_vol_acc = u64::from(self.get_max_volatility_accumulator());
+        let vol_acc = vol_acc.min(max_vol_acc) as u32;
 
         self.set_volatility_accumulator(vol_acc)?;
         Ok(self)

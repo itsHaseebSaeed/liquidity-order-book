@@ -409,7 +409,7 @@ pub fn reply(deps: DepsMut, env: Env, msg: Reply) -> Result<Response> {
 
                 // NOTE: This is written to match the original, but in our case it only encodes the token balances.
                 let balances_after =
-                    [0u8; 32].received(token_x_balance.u128(), token_y_balance.u128());
+                    [0u8; 32].received(token_x_balance.u128(), token_y_balance.u128())?;
 
                 let EphemeralFlashLoan {
                     reserves_before,

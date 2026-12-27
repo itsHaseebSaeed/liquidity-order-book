@@ -115,7 +115,7 @@ impl TreeUint24 for MockTreeUint24 {
                 let value1 = leaves & !(U256::ONE << (key2 & U256::from(u8::MAX)));
                 self.level1.insert(key1.to_le_bytes(), value1.to_le_bytes());
 
-                if leaves == U256::ZERO {
+                if value1 == U256::ZERO {
                     let value0 = U256::from_le_bytes(self.level0)
                         & !(U256::ONE << (key1 & U256::from(u8::MAX)));
                     self.level0 = value0.to_le_bytes();

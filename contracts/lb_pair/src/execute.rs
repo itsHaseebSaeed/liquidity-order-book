@@ -194,9 +194,9 @@ pub fn swap(
     // };
 
     let mut amounts_left = if swap_for_y {
-        reserves.received_x(token_x_balance.u128())
+        reserves.received_x(token_x_balance.u128())?
     } else {
-        reserves.received_y(token_y_balance.u128())
+        reserves.received_y(token_y_balance.u128())?
     };
 
     if amounts_left == [0; 32] {
@@ -487,7 +487,7 @@ pub fn mint(
         viewing_key.to_string(),
     )?;
 
-    let amounts_received = reserves.received(token_x_balance.u128(), token_y_balance.u128());
+    let amounts_received = reserves.received(token_x_balance.u128(), token_y_balance.u128())?;
 
     let mut messages: Vec<CosmosMsg> = Vec::new();
     let mut events: Vec<Event> = Vec::new();
