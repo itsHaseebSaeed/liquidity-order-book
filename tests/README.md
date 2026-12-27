@@ -1,179 +1,33 @@
 # Contract Tests
 
-## LBFactory
+These tests run the contracts of this repository on a simulated chain, together with real SNIP-20 tokens. The math library has its own tests in [`packages/liquidity-book`](../packages/liquidity-book).
 
-### Minimum Viable Tests
-- [x] Set LBPair implementation
-- [x] Add presets and quote assets
-- [x] Be able to create an LBPair (message will come from Router)
-- [x] Get pool information for a specific pair
+```sh
+make test                      # everything, in debug and in release mode
+cargo test -p lb-tests         # only this folder
+cargo test -p lb-tests -- router::
+make random-test CASES=10000   # more random sequences
+```
 
-### Basic Message Tests
-- [x] Instantiate
-- [ ] Execute
-  - [x] SetLBPairImplementationMsg*
-  - [x] CreateLBPairMsg*
-  - [ ] SetLBPairIgnoredMsg
-  - [x] SetPresetMsg*
-  - [ ] SetPresetOpenStateMsg
-  - [ ] RemovePresetMsg
-  - [ ] SetFeeParametersOnPairMsg
-  - [ ] SetFeeRecipientMsg
-  - [ ] SetFlashLoanFeeMsg
-  - [x] AddQuoteAssetMsg*
-  - [ ] RemoveQuoteAssetMsg
-  - [ ] ForceDecayMsg
-- [ ] Query
-  - [ ] GetMinBinStepQuery
-  - [ ] GetFeeRecipientQuery
-  - [ ] GetMaxFlashLoanFeeQuery
-  - [ ] GetFlashLoanFeeQuery
-  - [ ] GetLBPairImplementationQuery
-  - [ ] GetNumberOfLBPairsQuery
-  - [ ] GetLBPairAtIndexQuery
-  - [ ] GetNumberOfQuoteAssetsQuery
-  - [ ] GetQuoteAssetAtIndexQuery
-  - [ ] IsQuoteAssetQuery
-  - [x] GetLBPairInformationQuery*
-  - [ ] GetPresetQuery
-  - [ ] GetAllBinStepsQuery
-  - [ ] GetOpenBinStepsQuery
-  - [ ] GetAllLBPairsQuery
+| File | What it tests |
+| --- | --- |
+| [exploits.rs](./src/exploits.rs) | One test for each bug that was found. All of them failed before the repairs |
+| [pair.rs](./src/pair.rs), [factory.rs](./src/factory.rs), [router.rs](./src/router.rs), [quoter.rs](./src/quoter.rs), [hooks.rs](./src/hooks.rs) | Every message of each contract: success, wrong caller and bad input |
+| [lp_token.rs](./src/lp_token.rs) | Shares: transfers, approvals, viewing keys and permits |
+| [oracle.rs](./src/oracle.rs) | The price history, compared with a simple model |
+| [sequences.rs](./src/sequences.rs) | Random actions of several users. After each step: does the pair hold enough tokens, do the shares add up, is every quote right, and did nobody make a profit from nothing? |
+| [multitests/](./src/multitests) | The older integration tests, which used to run another copy of the contracts |
 
-### Edge cases
-TBD
+[harness.rs](./src/harness.rs) sets up the chain, and [attacker.rs](./src/attacker.rs) and [tokens.rs](./src/tokens.rs) have contracts that misbehave.
 
----
+## When a random test fails
 
-## LBPair
+The older tests choose random amounts and print a line like `LB_TEST_SEED=123` when they fail. Set this variable to repeat the same run. The sequences print the shortest list of steps that fails. Turn it into an ordinary test before you repair the bug.
 
-### Minimum Viable Tests
-- [x] Be able to mint LP tokens
-- [ ] Be able to burn LP tokens
-- [ ] Be able to swap
-- [x] Be able to estimate swaps
+## What the simulated chain cannot show
 
-### Basic Message Tests
-- [x] Instantiate
-- [ ] Execute
-  - [ ] Swap*
-  - [ ] FlashLoan
-  - [x] Mint*
-  - [ ] Burn*
-  - [ ] CollectProtocolFees
-  - [ ] IncreaseOracleLength
-  - [ ] SetStaticFeeParameters
-  - [ ] ForceDecay
-- [ ] Query
-  - [ ] GetFactory
-  - [ ] GetTokenX
-  - [ ] GetTokenY
-  - [ ] GetBinStep
-  - [x] GetReserves*
-  - [x] GetActiveId*
-  - [ ] GetBin
-  - [ ] GetNextNonEmptyBin
-  - [ ] GetProtocolFees
-  - [x] GetStaticFeeParameters
-  - [x] GetVariableFeeParameters
-  - [ ] GetOracleParameters
-  - [ ] GetOracleSampleAt
-  - [x] GetPriceFromId*
-  - [ ] GetIdFromPrice*
-  - [x] GetSwapIn*
-  - [x] GetSwapOut*
+- Gas. Large deposits or swaps through many bins could cost too much on the real chain.
+- Encryption, and who can read which log.
+- Replies that are nested in each other, exactly as the real chain orders them.
 
-### Edge cases
-TBD
-
----
-
-## LBQuoter
-
-### Basic Message Tests
-- [ ] Instantiate
-- [ ] Execute
-  - [ ] TBD
-- [ ] Query
-  - [ ] TBD
-  
-### Edge cases
-TBD
-
----
-
-## LBRouter
-
-### Minimum Viable Tests
-- [x] Create an LBPair
-- [x] Add liquidity
-- [ ] Remove liquidity
-- [ ] Swap exact tokens for tokens
-- [ ] Get price of a given bin id
-
-### Basic Message Tests
-- [ ] Instantiate
-- [ ] Execute
-  - [x] CreateLBPair*
-  - [x] AddLiquidity*
-  - [ ] AddLiquidityNATIVE*
-  - [ ] RemoveLiquidity*
-  - [ ] RemoveLiquidityNATIVE*
-  - [ ] SwapExactTokensForTokens*
-  - [ ] SwapExactTokensForNATIVE
-  - [ ] SwapExactNATIVEForTokens
-  - [ ] SwapTokensForExactTokens
-  - [ ] SwapTokensForExactNATIVE
-  - [ ] SwapNATIVEForExactTokens
-  - [ ] SwapExactTokensForTokensSupportingFeeOnTransferTokens
-  - [ ] SwapExactTokensForNATIVESupportingFeeOnTransferTokens
-  - [ ] SwapExactNATIVEForTokensSupportingFeeOnTransferTokens
-  - [ ] Sweep
-  - [ ] SweepLBToken
-- [ ] Query
-  - [ ] GetFactory
-  - [ ] GetWNATIVE
-  - [ ] GetIdFromPrice
-  - [ ] GetPriceFromId*
-  - [ ] GetSwapIn
-  - [ ] GetSwapOut
-
-### Edge cases
-TBD
-
----
-
-## LBToken
-
-### Minimum Viable Tests
-- [ ] Mint tokens with different IDs
-- [ ] Burn tokens based on ID 
-- [ ] Transfer tokens based on ID 
-
-### Basic Message Tests
-- [x] Instantiate
-- [ ] Execute
-  - [ ] ApproveForAll
-  - [ ] BatchTransferFrom
-  - [ ] Mint
-  - [ ] Burn
-- [ ] Query
-  - [x] Name
-  - [x] Symbol
-  - [x] Decimals
-  - [ ] TotalSupply
-  - [ ] BalanceOf
-  - [ ] BalanceOfBatch
-  - [ ] IsApprovedForAll
-
-### Edge cases
-
-#### ApproveForAll
-1. tbd
-#### BatchTransferFrom
-1. tbd
-#### Mint
-1. tbd
-#### Burn
-1. tbd
-
+These need a run on [LocalSecret](https://github.com/scrtlabs/LocalSecret); see [lb_deployer](../script/lb_deployer/README.md).

@@ -22,6 +22,7 @@
   - [Fees]()
   - [Oracle]()
 - [Contracts](./contracts.md)
+  - [Who Can Call What](./contracts/access.md)
 - [Deployments](./deployments.md)
   - [Secret Mainnet]()
   - [Pulsar Testnet](./deployments/pulsar.md)
