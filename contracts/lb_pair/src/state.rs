@@ -333,9 +333,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// Bins of different leaves, branches and trunks of the tree, and both ends.
-    const IDS: [u32; 14] = [
-        1, 2, 255, 256, 257, 65_535, 65_536, 65_537, 8_388_607, 8_388_608, 8_388_609, 8_454_144,
-        16_777_213, 16_777_214,
+    const IDS: [u32; 16] = [
+        1, 2, 255, 256, 257, 65_535, 65_536, 65_537, 66_000, 8_388_607, 8_388_608, 8_388_609,
+        8_388_900, 8_454_144, 16_777_213, 16_777_214,
     ];
 
     fn check(storage: &MockStorage, expected: &BTreeSet<u32>) {

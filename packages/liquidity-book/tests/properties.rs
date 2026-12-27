@@ -322,19 +322,20 @@ proptest! {
 
         let pack = |amount: u128, x: bool| if x { Bytes32::encode(amount, 0) } else { Bytes32::encode(0, amount) };
         let bin = Bytes32::encode(rx, ry);
+        let (nx, ny) = if swap_for_y {
+            (w(rx) + paid, w(ry) - out)
+        } else {
+            (w(rx) - out, w(ry) + paid)
+        };
+        let after = wide(price) * nx + (ny << 128);
         match bin.get_amounts(p, step, swap_for_y, id, pack(input, swap_for_y)) {
             Ok((got_in, got_out, got_fee)) => {
+                prop_assert!(after <= wide(MAX_LIQUIDITY_PER_BIN));
                 prop_assert_eq!(got_in, pack(paid.as_u128(), swap_for_y));
                 prop_assert_eq!(got_out, pack(out.as_u128(), !swap_for_y));
                 prop_assert_eq!(got_fee, pack(fee.as_u128(), swap_for_y));
             }
             Err(e) => {
-                let (nx, ny) = if swap_for_y {
-                    (w(rx) + paid, w(ry) - out)
-                } else {
-                    (w(rx) - out, w(ry) + paid)
-                };
-                let after = wide(price) * nx + (ny << 128);
                 prop_assert!(
                     nx >= two_pow(128) || ny >= two_pow(128) || after > wide(MAX_LIQUIDITY_PER_BIN),
                     "unexpected error {}", e
@@ -399,6 +400,82 @@ proptest! {
         }
     }
 
+    /// The fee depends on how far and how fast the price moved. This is the same calculation, written
+    /// down as plainly as possible.
+    #[test]
+    fn volatility_and_fees_follow_the_rules(
+        (filter, decay) in (0u16..=600, 0u16..=600).prop_map(|(a, b)| (a.min(b), a.max(b))),
+        (base, reduction, control) in (any::<u16>(), 0u16..=10_000, 0u32..=0xffffff),
+        (max, step) in (0u32..=0xfffff, 1u16..=100),
+        swaps in prop::collection::vec((0u64..700, -40i32..40, 1usize..4), 1..20),
+    ) {
+        let mut p = PairParameters::default();
+        p.set_static_fee_parameters(base, filter, decay, reduction, control, 0, max).unwrap();
+        p.set_active_id(CENTER).unwrap();
+
+        let (mut now, mut active) = (1_700_000_000u64, CENTER);
+        let (mut last, mut id_reference, mut reference, mut volatility) = (0u64, 0u32, 0u64, 0u64);
+        for (wait, distance, bins) in swaps {
+            now += wait;
+            if now - last >= filter as u64 {
+                id_reference = active;
+                reference = if now - last < decay as u64 {
+                    volatility * reduction as u64 / 10_000
+                } else {
+                    0
+                };
+            }
+            last = now;
+            p.update_references(now).unwrap();
+
+            // a swap can go through several bins
+            for _ in 0..bins {
+                active = active.saturating_add_signed(distance);
+                volatility = (reference + active.abs_diff(id_reference) as u64 * 10_000).min(max as u64);
+                p.update_volatility_accumulator(active).unwrap();
+
+                prop_assert_eq!(p.get_delta_id(active), active.abs_diff(p.get_active_id()));
+                p.set_active_id(active).unwrap();
+                prop_assert_eq!(p.get_active_id(), active);
+                prop_assert_eq!(p.get_id_reference(), id_reference);
+                prop_assert_eq!(p.get_time_of_last_update(), now);
+                prop_assert_eq!(p.get_volatility_reference() as u64, reference);
+                prop_assert_eq!(p.get_volatility_accumulator() as u64, volatility);
+
+                // with 18 decimals; both numbers are in units of 0.01%
+                let base_fee = w(base as u128) * w(step as u128) * w(10_000_000_000);
+                let variable_fee = |volatility: u64| {
+                    let moved = w(volatility as u128) * w(step as u128);
+                    div_up(moved * moved * w(control as u128), w(100))
+                };
+                prop_assert_eq!(w(p.get_base_fee(step)), base_fee);
+                prop_assert_eq!(w(p.get_variable_fee(step)), variable_fee(volatility));
+                prop_assert_eq!(
+                    w(p.get_total_fee(step).unwrap()),
+                    base_fee + variable_fee(volatility)
+                );
+                prop_assert_eq!(
+                    w(p.get_max_total_fee(step).unwrap()),
+                    base_fee + variable_fee(max as u64)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn packed_amounts_are_compared_and_shared(
+        a in amount(), b in amount(), c in amount(), d in amount(), share in 0u128..=10_000,
+    ) {
+        let (one, two) = (Bytes32::encode(a, b), Bytes32::encode(c, d));
+        prop_assert_eq!(PackedUint128Math::gt(&one, two), a > c || b > d);
+        prop_assert_eq!(PackedUint128Math::lt(&one, two), a < c || b < d);
+
+        let part = one.scalar_mul_div_basis_point_round_down(share).unwrap();
+        prop_assert_eq!(w(part.decode_x()), w(a) * w(share) / 10_000);
+        prop_assert_eq!(w(part.decode_y()), w(b) * w(share) / 10_000);
+        prop_assert!(one.scalar_mul_div_basis_point_round_down(10_001 + share).is_err());
+    }
+
     /// Whatever the history, the average bin between two times lies among the bins that were
     /// active, and the total up to now is the exact time-weighted sum.
     #[test]
@@ -452,4 +529,62 @@ fn tree_id() -> impl Strategy<Value = u32> {
         3 => (0u32..3, 0u32..3, 0u32..3).prop_map(|(a, b, c)| ((a * 127) << 16) | ((b * 127) << 8) | (c * 127)),
         1 => prop_oneof![Just(0), Just(U24::MAX), Just(CENTER)],
     ]
+}
+
+/// Every setting has its own limit, and any one of them is enough to have settings at all.
+#[test]
+fn static_fee_parameters_have_limits() {
+    let set = |v: [u32; 7]| {
+        let mut p = PairParameters::default();
+        p.set_static_fee_parameters(
+            v[0] as u16,
+            v[1] as u16,
+            v[2] as u16,
+            v[3] as u16,
+            v[4],
+            v[5] as u16,
+            v[6],
+        )
+        .map(|p| *p)
+    };
+    let get = |p: PairParameters| {
+        [
+            p.get_base_factor() as u32,
+            p.get_filter_period() as u32,
+            p.get_decay_period() as u32,
+            p.get_reduction_factor() as u32,
+            p.get_variable_fee_control(),
+            p.get_protocol_share() as u32,
+            p.get_max_volatility_accumulator(),
+        ]
+    };
+    // the base factor uses all 16 bits, and the filter period ends before the decay period
+    let limits = [0xffff, 0xfff, 0xfff, 10_000, 0xffffff, 2_500, 0xfffff];
+    assert_eq!(get(set(limits).unwrap()), limits);
+    assert!(!set([0; 7]).unwrap().has_static_fee_parameters());
+
+    for i in 0..7 {
+        let mut one = [0; 7];
+        one[i] = limits[i];
+        if i == 1 {
+            assert!(set(one).is_err(), "the decay period is shorter");
+            // no valid settings have only a filter period
+            one[2] = one[1];
+        }
+        let p = set(one).unwrap();
+        assert_eq!(get(p), one);
+        assert!(p.has_static_fee_parameters(), "{one:?}");
+        if i > 0 {
+            one[i] += 1;
+            assert!(set(one).is_err(), "{one:?}");
+        }
+    }
+
+    let mut p = PairParameters::default();
+    assert!(p.set_volatility_reference(0xfffff).is_ok());
+    assert!(p.set_volatility_reference(0x100000).is_err());
+    assert!(p.set_volatility_accumulator(0xfffff).is_ok());
+    assert!(p.set_volatility_accumulator(0x100000).is_err());
+    assert!(p.set_active_id(U24::MAX).is_ok());
+    assert!(p.set_active_id(U24::MAX + 1).is_err());
 }

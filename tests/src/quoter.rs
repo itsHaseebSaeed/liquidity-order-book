@@ -124,6 +124,29 @@ fn virtual_amounts_have_fees_but_no_slippage() {
     }
 }
 
+/// One X costs two Y. A swap inside of one bin has no slippage, in any direction.
+#[test]
+fn virtual_amounts_follow_the_price() {
+    let two = ID_ONE + 694; // 1.001^694 = 2.001
+    let mut w = World::with_active_id(two);
+    let (alice, x, y) = (addr("alice"), w.token_x.clone(), w.token_y.clone());
+    w.deposit(&alice, &alice, 1_000_000, 1_000_000, spread(two, 1))
+        .unwrap();
+    for (route, expected) in [([&x, &y], 200_000), ([&y, &x], 50_000)] {
+        for quote in [
+            amount_in(&w, &route, 100_000).unwrap(),
+            amount_out(&w, &route, expected).unwrap(),
+        ] {
+            let real = amounts(&quote);
+            assert!(real[0].abs_diff(100_000) < 200, "{real:?}");
+            assert!(real[1].abs_diff(expected) < 200, "{real:?}");
+            for (i, without) in quote.virtual_amounts_without_slippage.iter().enumerate() {
+                assert!(without.u128().abs_diff(real[i]) <= 2, "{quote:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_quote_is_a_path_for_the_router() {
     for letters in ["xyz", "zyx", "xy"] {
@@ -222,9 +245,17 @@ fn impossible_routes_are_errors() {
     };
     check(&[], 1_000, "at least two tokens");
     check(&[x], 1_000, "at least two tokens");
-    check(&[x, z], 1_000, "No pair can swap"); // no such pair
-    check(&[x, y, x, z], 1_000, "No pair can swap");
-    check(&[x, y], 0, "No pair can swap");
-    check(&[x, y], 2_000_000_000, "No pair can swap");
-    check(&[x, y], u128::MAX, "No pair can swap");
+    // the error names the step of the route that is impossible
+    let no_pair = |from: &ContractInfo, to: &ContractInfo| {
+        format!(
+            "No pair can swap this amount of {} for {}!",
+            from.address, to.address
+        )
+    };
+    check(&[x, z], 1_000, &no_pair(x, z)); // no such pair
+    check(&[x, y, x, z], 1_000, &no_pair(x, z));
+    check(&[x, z, y, x], 1_000, &no_pair(x, z));
+    for amount in [0, 2_000_000_000, u128::MAX] {
+        check(&[x, y], amount, &no_pair(x, y));
+    }
 }

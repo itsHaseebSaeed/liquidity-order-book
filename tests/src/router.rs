@@ -217,6 +217,20 @@ fn liquidity_can_be_added() {
     w.assert_solvent(IDS);
 }
 
+/// The highest id is allowed as the slippage. Then any price is fine.
+#[test]
+fn a_deposit_can_accept_any_price() {
+    let mut w = world();
+    let max = (1 << 24) - 1;
+    let msg = add(LiquidityParameters {
+        active_id_desired: max,
+        id_slippage: max,
+        ..deposit_of(&w)
+    });
+    let added: AddLiquidityResponse = data(&w.exec_router(&addr("bob"), &msg).unwrap());
+    assert_eq!(added.deposit_ids, [ID_ONE - 1, ID_ONE + 1]);
+}
+
 #[test]
 fn bad_deposits_are_refused() {
     let mut w = world();

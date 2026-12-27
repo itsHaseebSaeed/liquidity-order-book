@@ -4,6 +4,7 @@
 use cosmwasm_std::testing::mock_dependencies;
 use ethnum::{I256, U256};
 use liquidity_book::libraries::{
+    bin_helper::BinError,
     constants::{MAX_LIQUIDITY_PER_BIN, SCALE},
     math::{
         liquidity_configurations::LiquidityConfigurations, tree_math::MockTreeUint24, u24::U24,
@@ -243,4 +244,38 @@ fn withdrawals_above_128_bits_are_rejected() {
     assert!(bin
         .get_amount_out_of_bin(U256::from(3u8), U256::from(2u8))
         .is_err());
+}
+
+// ---- Not bugs, but no other test noticed when these were changed. ----
+
+/// The fee of a swap stays in the bin, so a swap can fill it up too.
+#[test]
+fn swaps_that_exceed_the_bin_liquidity_cap_are_rejected() {
+    let cap = (MAX_LIQUIDITY_PER_BIN >> 128u8).as_u128();
+    let mut parameters = PairParameters::default();
+    parameters
+        .set_static_fee_parameters(5_000, 0, 0, 0, 0, 0, 0)
+        .unwrap();
+    for swap_for_y in [true, false] {
+        // the price is 1, and the fee of this swap is 0.05%
+        let swap = |liquidity: u128| {
+            Bytes32::encode_alt(liquidity, !swap_for_y).get_amounts(
+                parameters,
+                10,
+                swap_for_y,
+                CENTER,
+                Bytes32::encode_alt(1_000_000, swap_for_y),
+            )
+        };
+        assert!(swap(cap - 500).is_ok());
+        assert_eq!(swap(cap - 499), Err(BinError::MaxLiquidityPerBinExceeded));
+    }
+}
+
+#[test]
+fn a_bin_can_be_empty_on_one_side() {
+    let bin = Bytes32::encode(1, 0);
+    assert!(!bin.is_empty(true) && bin.is_empty(false));
+    let bin = Bytes32::encode(0, 1);
+    assert!(bin.is_empty(true) && !bin.is_empty(false));
 }

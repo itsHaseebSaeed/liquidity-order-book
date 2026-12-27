@@ -201,3 +201,38 @@ pub fn reply(deps: DepsMut, _env: Env, msg: Reply) -> Result<Response> {
         _ => Err(Error::UnknownReplyId { id: msg.id }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmwasm_std::{
+        testing::{mock_dependencies, mock_env},
+        SubMsgResponse,
+    };
+
+    #[test]
+    fn a_reply_must_have_the_address_of_the_pair() {
+        let mut deps = mock_dependencies();
+        let mut reply_with = |id, result| reply(deps.as_mut(), mock_env(), Reply { id, result });
+        let ok = |data| {
+            SubMsgResult::Ok(SubMsgResponse {
+                events: vec![],
+                data,
+            })
+        };
+        let error = SubMsgResult::Err("error".into());
+
+        for (id, result, expected) in [
+            (99, ok(None), Error::UnknownReplyId { id: 99 }),
+            (1, error, Error::UnknownReplyId { id: 1 }),
+            (1, ok(None), Error::ReplyDataMissing),
+        ] {
+            assert_eq!(
+                reply_with(id, result).unwrap_err().to_string(),
+                expected.to_string()
+            );
+        }
+        // no pair is being created
+        reply_with(1, ok(Some(Binary::from(b"pair")))).unwrap_err();
+    }
+}

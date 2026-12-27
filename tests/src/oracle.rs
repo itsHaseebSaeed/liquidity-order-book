@@ -16,22 +16,33 @@ struct Sample {
 }
 
 /// All samples, including those that the contract has overwritten.
-struct History(Vec<Sample>);
+struct History {
+    samples: Vec<Sample>,
+    /// The oracle is a ring of places. It only gets longer when a new sample needs the space.
+    length: u16,
+    place: u16,
+    used: u16,
+}
 
 impl History {
     /// The oracle starts with a sample of the moment when it is switched on.
-    fn new(start: u64) -> Self {
-        Self(vec![Sample {
-            created: start,
-            updated: start,
-            id: 0,
-            volatility: 0,
-            crossed: 0,
-        }])
+    fn new(start: u64, length: u16) -> Self {
+        Self {
+            samples: vec![Sample {
+                created: start,
+                updated: start,
+                id: 0,
+                volatility: 0,
+                crossed: 0,
+            }],
+            length,
+            place: 1,
+            used: 1,
+        }
     }
 
     fn last(&self) -> Sample {
-        *self.0.last().unwrap()
+        *self.samples.last().unwrap()
     }
 
     /// A swap at `now` that moved the pair from the bin `before` to the bin `after`.
@@ -51,20 +62,22 @@ impl History {
         // a sample can be updated for two minutes
         if now - last.created > 120 {
             next.created = now;
-            self.0.push(next);
+            self.samples.push(next);
+            self.place = self.place % self.length + 1;
+            self.used = self.used.max(self.place);
         } else {
-            *self.0.last_mut().unwrap() = next;
+            *self.samples.last_mut().unwrap() = next;
         }
     }
 
     /// Between two samples, the values lie on a straight line.
     fn at(&self, time: u64) -> (u64, u64, u64) {
-        let i = self.0.partition_point(|sample| sample.updated < time);
-        let next = self.0[i];
+        let i = self.samples.partition_point(|sample| sample.updated < time);
+        let next = self.samples[i];
         if next.updated == time {
             return (next.id, next.volatility, next.crossed);
         }
-        let prev = self.0[i - 1];
+        let prev = self.samples[i - 1];
         let (part, whole) = (
             (time - prev.updated) as u128,
             (next.updated - prev.updated) as u128,
@@ -142,7 +155,7 @@ fn swap(w: &mut World, history: &mut History, swap_for_y: bool, amount: u128) {
 #[test]
 fn an_oracle_without_space_has_no_history() {
     let mut w = world();
-    let mut ignored = History::new(now(&w));
+    let mut ignored = History::new(now(&w), 1);
     swap(&mut w, &mut ignored, true, 300_000_000);
     w.advance_time(200);
     assert_eq!(sample_at(&w, now(&w)), (0, 0, 0));
@@ -199,7 +212,7 @@ fn the_history_starts_when_the_oracle_is_switched_on() {
 #[test]
 fn the_oracle_gives_the_average_price() {
     let mut w = world();
-    let mut history = History::new(now(&w));
+    let mut history = History::new(now(&w), 10);
     grow(&mut w, 10);
     swap(&mut w, &mut history, true, 1_000);
     let start = now(&w);
@@ -254,31 +267,30 @@ fn the_oracle_remembers_what_happened() {
     for seed in 0..24 {
         let mut rng = StdRng::seed_from_u64(seed);
         let mut w = world();
-        let mut history = History::new(now(&w));
-        let mut length = rng.gen_range(1..5);
-        grow(&mut w, length);
+        let mut history = History::new(now(&w), rng.gen_range(1..5));
+        grow(&mut w, history.length);
 
         for _ in 0..30 {
             // often in the same second or in the life of one sample
             w.advance_time([0, 1, 7, 50, 119, 120, 121, 400, 5_000][rng.gen_range(0..9)]);
             if rng.gen_ratio(1, 8) {
-                length += rng.gen_range(1..4);
-                grow(&mut w, length);
+                history.length += rng.gen_range(1..4);
+                grow(&mut w, history.length);
             }
             let amount = rng.gen_range(1_000..400_000_000);
             swap(&mut w, &mut history, rng.gen(), amount);
 
             let oracle = parameters(&w);
             let last = history.last();
-            assert_eq!(oracle.size, length);
+            assert_eq!(oracle.size, history.length);
+            assert_eq!(oracle.active_size, history.used, "seed {seed}");
             assert_eq!(oracle.last_updated, last.updated);
 
             // the contract still has the newest samples
             let kept = oracle.active_size as usize;
-            assert!(kept <= length as usize && kept <= history.0.len());
-            let first = history.0[history.0.len() - kept];
+            let first = history.samples[history.samples.len() - kept];
             assert_eq!(oracle.first_timestamp, first.updated, "seed {seed}");
-            overwritten += (kept < history.0.len()) as u32;
+            overwritten += (kept < history.samples.len()) as u32;
             let msg = QueryMsg::GetOracleSampleAt {
                 lookup_timestamp: first.updated - 1,
             };
@@ -287,7 +299,7 @@ fn the_oracle_remembers_what_happened() {
 
             // and answers for every moment since then
             let times = [first.updated, last.updated, now(&w)].into_iter();
-            let samples = history.0[history.0.len() - kept..].iter();
+            let samples = history.samples[history.samples.len() - kept..].iter();
             let near =
                 samples.flat_map(|s| [s.updated.saturating_sub(1), s.updated, s.updated + 1]);
             let random = (0..10).map(|_| rng.gen_range(first.updated..=last.updated));

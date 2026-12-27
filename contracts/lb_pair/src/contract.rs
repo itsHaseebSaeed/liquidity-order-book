@@ -322,3 +322,52 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary> {
     }
     .map_err(Error::StdError)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmwasm_std::{
+        testing::{mock_dependencies, mock_env},
+        Addr, SubMsgResponse, SubMsgResult,
+    };
+
+    #[test]
+    fn a_reply_must_fit_what_the_pair_waits_for() {
+        let reply_with = |deps: DepsMut, id| {
+            let result = SubMsgResult::Ok(SubMsgResponse {
+                events: vec![],
+                data: None,
+            });
+            reply(deps, mock_env(), Reply { id, result })
+        };
+        let mut deps = mock_dependencies();
+        reply_with(deps.as_mut(), BEFORE_HOOK_REPLY_ID).expect_err("it waits for nothing");
+
+        let action = Pending::Action {
+            sender: Addr::unchecked("alice"),
+            msg: ExecuteMsg::ForceDecay {},
+        };
+        let payout = Pending::Payout {
+            data: Some(Binary::from(b"data")),
+        };
+        for (id, pending) in [
+            (PAYOUT_REPLY_ID, &action),
+            (BEFORE_HOOK_REPLY_ID, &payout),
+            (99, &payout),
+        ] {
+            PENDING.save(deps.as_mut().storage, pending).unwrap();
+            let error = reply_with(deps.as_mut(), id).unwrap_err();
+            assert!(matches!(error, Error::UnknownReplyId { id: found } if found == id));
+        }
+
+        PENDING.save(deps.as_mut().storage, &payout).unwrap();
+        let response = reply_with(deps.as_mut(), PAYOUT_REPLY_ID).unwrap();
+        assert_eq!(response.data, Some(Binary::from(b"data")));
+        assert!(PENDING.may_load(&deps.storage).unwrap().is_none());
+
+        // only actions of users have hooks
+        PENDING.save(deps.as_mut().storage, &action).unwrap();
+        let error = reply_with(deps.as_mut(), BEFORE_HOOK_REPLY_ID).unwrap_err();
+        assert!(matches!(error, Error::InvalidInput));
+    }
+}
