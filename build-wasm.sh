@@ -41,7 +41,14 @@ fi
 export AR_wasm32_unknown_unknown="$llvm_ar"
 # New versions of clang use instructions that a chain may not know, unless they are told not to.
 export CFLAGS_wasm32_unknown_unknown="-mcpu=mvp"
-export RUSTFLAGS="-C link-arg=-s"
+# Error messages contain the paths of source files. Without the real folders, the contracts do not
+# tell who built them, and builds in different places can be compared.
+export CARGO_ENCODED_RUSTFLAGS
+printf -v CARGO_ENCODED_RUSTFLAGS '%s\x1f' \
+    "-Clink-arg=-s" \
+    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+    "--remap-path-prefix=$PWD=/src"
+CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS%$'\x1f'}"
 
 # a folder of its own, because the flags differ from those of the other builds
 target="${CARGO_TARGET_DIR:-target}/wasm"
@@ -57,7 +64,8 @@ trap 'rm -r "$built"' EXIT
 
 for contract in "${CONTRACTS[@]}"; do
     wasm="$built/$contract.wasm"
-    wasm-opt -Oz "$target/wasm32-unknown-unknown/release/$contract.wasm" -o "$wasm"
+    wasm-opt -Oz --mvp-features --enable-sign-ext --enable-mutable-globals \
+        "$target/wasm32-unknown-unknown/release/$contract.wasm" -o "$wasm"
     text="$(wasm-dis "$wasm")"
 
     imports="$(sed -nE 's/^ \(import "([^"]*)" "([^"]*)".*/\1.\2/p' <<< "$text")"
@@ -74,6 +82,11 @@ for contract in "${CONTRACTS[@]}"; do
     # nodes could disagree about the result of a calculation with floating point numbers
     if grep -qE '\bf(32|64)\.' <<< "$text"; then
         echo "error: $contract uses floating point numbers" >&2
+        exit 1
+    fi
+
+    if grep -qaF -- "$HOME" "$wasm"; then
+        echo "error: $contract contains the path of your home folder" >&2
         exit 1
     fi
 

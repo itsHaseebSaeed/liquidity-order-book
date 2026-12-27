@@ -2,40 +2,83 @@ name: Workspace
 
 on:
   push:
-    branches: main
     paths-ignore:
-      - README.md
+      - "**.md"
       - docs/**
   pull_request:
     paths-ignore:
-      - README.md
+      - "**.md"
       - docs/**
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -Wwarnings
   SCCACHE_GHA_ENABLED: "true"
   RUSTC_WRAPPER: "sccache"
+  # The settings of the chain, but without the slow optimizations at the end of the build.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
+# rust-toolchain.toml chooses the compiler, its components and the wasm target.
 jobs:
-  rustfmt:
+  lints:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: mozilla-actions/sccache-action@v0.0.9
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
-          components: rustfmt
+      - run: rustup show
       - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-  clippy:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: debug
+            args: ""
+          # 256-bit numbers only notice an overflow in debug mode
+          - profile: release
+            args: --release
+    name: tests (${{ matrix.profile }})
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: mozilla-actions/sccache-action@v0.0.9
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
-          components: clippy
-      - run: cargo clippy --all -- -W warnings
+      - run: rustup show
+      - run: cargo test --locked --workspace ${{ matrix.args }}
+
+  random-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - run: rustup show
+      - run: "cargo test --locked -p lb-tests --release -- sequences::"
+        env:
+          PROPTEST_CASES: "1500"
+
+  schemas:
+    name: schemas are up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - run: rustup show
+      - run: cargo schema && cargo secretcli
+      - run: git add --all schema secretcli && git diff --cached --exit-code
+
+  wasm:
+    runs-on: ubuntu-latest
+    env:
+      # these are the contracts that people deploy, so they get all optimizations
+      CARGO_PROFILE_RELEASE_LTO: "true"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - run: rustup show
+      - run: sudo apt-get update && sudo apt-get install --yes binaryen clang
+      - run: ./build-wasm.sh --check

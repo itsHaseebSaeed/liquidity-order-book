@@ -1,63 +1,51 @@
 .PHONY: check
 check:
-	cargo check
+	cargo clippy --workspace --all-targets -- -D warnings
 
 .PHONY: clippy
-clippy:
-	cargo clippy
+clippy: check
+
+.PHONY: format
+format:
+	cargo fmt --all
 
 .PHONY: unit-test
 unit-test:
-	cargo test --lib
+	cargo test -p liquidity-book
 
-# This is a local build with debug-prints activated. Debug prints only show up
-# in the local development chain (see the `start-server` command below)
-# and mainnet won't accept contracts built with the feature enabled.
-.PHONY: build _build
-build: _build compress-wasm
-_build:
-	RUSTFLAGS='-C link-arg=-s' cargo build --release --target wasm32-unknown-unknown
+# All tests, once with the debug settings and once with those of the chain. They are not the same:
+# 256-bit numbers only notice an overflow in debug mode.
+.PHONY: test
+test:
+	cargo test --workspace
+	CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --workspace --release
 
-# This is a build suitable for uploading to mainnet.
-# Calls to `debug_print` get removed by the compiler.
-.PHONY: build-mainnet _build-mainnet
-build-mainnet: _build-mainnet compress-wasm
-_build-mainnet:
-	RUSTFLAGS='-C link-arg=-s' cargo build --lib --release --target wasm32-unknown-unknown
+# Random deposits, withdrawals, swaps and transfers. `make random-test CASES=10000` runs longer.
+CASES ?= 1000
+.PHONY: random-test
+random-test:
+	PROPTEST_CASES=$(CASES) CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+		cargo test -p lb-tests --release -- sequences::
 
-# like build-mainnet, but slower and more deterministic
-.PHONY: build-mainnet-reproducible
-build-mainnet-reproducible:
-	docker run --rm -v "$$(pwd)":/contract \
-		--mount type=volume,source="$$(basename "$$(pwd)")_cache",target=/contract/target \
-		--mount type=volume,source=registry_cache,target=/usr/local/cargo/registry \
-		# FIXME: This must be a mistake...
-		ghcr.io/scrtlabs/localsecret:v1.8.0
+# The contracts, ready to upload, in ./code
+.PHONY: build build-mainnet
+build build-mainnet:
+	./build-wasm.sh
 
-# FIXME: This is not right...
-.PHONY: compress-wasm
-compress-wasm:
-	cp ./target/wasm32-unknown-unknown/release/lb_*.wasm ./tests/wasm
-	@# The following line is not necessary, may work only on linux (extra size optimization)
-	@# wasm-opt -Os ./contract.wasm -o ./contract.wasm
-	@# cat ./contract.wasm | gzip -9 > ./contract.wasm.gz
-
-# FIXME: This is not right...
 .PHONY: schema
 schema:
-	cargo run schema
+	cargo schema
+	cargo secretcli
 
 # Run local development chain with four funded accounts (named a, b, c, and d)
 .PHONY: start-server
 start-server: # CTRL+C to stop
-	docker run -idt --rm \
-		-p 9091:9091 -p 26657:26657 -p 26656:26656 -p 1317:1317 -p 5000:5000 \
-		-v $$(pwd):/root/code \
-		--name localsecret ghcr.io/scrtlabs/localsecret:v1.14.2
+	docker run -it --rm \
+		-p 1317:1317 -p 5000:5000 -p 9090:9090 -p 26657:26657 \
+		--name localsecret ghcr.io/scrtlabs/localsecret:v1.18.0
 
-# This relies on running `start-server` in another console
-# You can run other commands on the secretcli inside the dev image
-# by using `docker exec secretdev secretcli`.
-.PHONY: store-contract-local
-store-contract-local:
-	docker exec localsecret secretcli tx compute store -y --from a --gas 6000000 /root/code/contract.wasm.gz
+# Upload the contracts to the local chain, set them up and write their addresses to a file. This
+# relies on running `start-server` in another console.
+.PHONY: deploy-local
+deploy-local:
+	cargo deploy
