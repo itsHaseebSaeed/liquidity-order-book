@@ -1,10 +1,13 @@
 use crate::{state::*, Error, Result};
-use cosmwasm_std::{Addr, CosmosMsg, Deps, Env, Storage};
+use cosmwasm_std::{Addr, Deps, Env, Response, Storage, SubMsg};
 use liquidity_book::{
     core::TokenType,
     libraries::{constants::MAX_FEE, Bytes32, PackedUint128Math, PairParameters},
 };
 use secret_toolkit::{crypto::ContractPrng, serialization::Json, storage::Item};
+
+/// The second of two payments is done.
+pub const PAYOUT_REPLY_ID: u64 = 2;
 
 /// The tokens that are in the pair right now, as reported by the token contracts.
 pub fn query_balances(deps: Deps, env: &Env) -> Result<(u128, u128)> {
@@ -23,7 +26,10 @@ pub fn query_balances(deps: Deps, env: &Env) -> Result<(u128, u128)> {
     ))
 }
 
-/// Transfers the encoded amounts to the recipient for both tokens.
+/// Transfers the encoded amounts to the recipient for both tokens, after the messages that are already
+/// in the response.
+///
+/// The data of the response must be set already, because `Pending::Payout` keeps a copy.
 ///
 /// # Arguments
 ///
@@ -31,23 +37,35 @@ pub fn query_balances(deps: Deps, env: &Env) -> Result<(u128, u128)> {
 ///     * [0 - 128[: amount_x
 ///     * [128 - 256[: amount_y
 /// * `recipient` - The recipient
-pub fn transfer(
-    storage: &dyn Storage,
+pub fn pay_out(
+    storage: &mut dyn Storage,
+    response: Response,
     amounts: Bytes32,
     recipient: &Addr,
-) -> Result<Vec<CosmosMsg>> {
+) -> Result<Response> {
     let (amount_x, amount_y) = amounts.decode();
 
-    let messages = [
-        TOKEN_X
-            .load(storage)?
-            .transfer(amount_x.into(), recipient)?,
-        TOKEN_Y
-            .load(storage)?
-            .transfer(amount_y.into(), recipient)?,
-    ];
+    let pay_x = TOKEN_X
+        .load(storage)?
+        .transfer(amount_x.into(), recipient)?;
+    let pay_y = TOKEN_Y
+        .load(storage)?
+        .transfer(amount_y.into(), recipient)?;
 
-    Ok(messages.into_iter().flatten().collect())
+    let (Some(pay_x), Some(pay_y)) = (&pay_x, &pay_y) else {
+        return Ok(response.add_messages(pay_x).add_messages(pay_y));
+    };
+
+    PENDING.save(
+        storage,
+        &Pending::Payout {
+            data: response.data.clone(),
+        },
+    )?;
+
+    Ok(response
+        .add_message(pay_x.clone())
+        .add_submessage(SubMsg::reply_on_success(pay_y.clone(), PAYOUT_REPLY_ID)))
 }
 
 /// Returns id of the next non-empty bin.

@@ -449,7 +449,7 @@ proptest! {
 fn tree_id() -> impl Strategy<Value = u32> {
     prop_oneof![
         2 => 0u32..=U24::MAX,
-        3 => (0u32..3, 0u32..3, 0u32..3).prop_map(|(a, b, c)| a * 127 << 16 | (b * 127) << 8 | c * 127),
+        3 => (0u32..3, 0u32..3, 0u32..3).prop_map(|(a, b, c)| ((a * 127) << 16) | ((b * 127) << 8) | (c * 127)),
         1 => prop_oneof![Just(0), Just(U24::MAX), Just(CENTER)],
     ]
 }

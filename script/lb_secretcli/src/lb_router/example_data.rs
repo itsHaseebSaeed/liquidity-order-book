@@ -161,14 +161,14 @@ impl ExampleData for LiquidityParameters {
             active_id_desired: 8_388_608,
             id_slippage: 10,
             delta_ids: vec![-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5],
-            distribution_x: vec![
+            distribution_x: [
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.090909, 0.181818, 0.181818, 0.181818, 0.181818, 0.181818,
             ]
             .iter()
             .map(|el| (el * PRECISION as f64).trunc() as u64)
             .map(Uint64::new)
             .collect::<Vec<Uint64>>(),
-            distribution_y: vec![
+            distribution_y: [
                 0.181818, 0.181818, 0.181818, 0.181818, 0.181818, 0.090909, 0.0, 0.0, 0.0, 0.0, 0.0,
             ]
             .iter()

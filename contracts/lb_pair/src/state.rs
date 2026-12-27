@@ -1,5 +1,5 @@
 use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Addr, StdResult, Storage};
+use cosmwasm_std::{Addr, Binary, StdResult, Storage};
 use ethnum::U256;
 use liquidity_book::{
     core::TokenType,
@@ -44,14 +44,20 @@ pub static RESERVES: Item<Bytes32> = Item::new(b"reserves");
 pub static PROTOCOL_FEES: Item<Bytes32> = Item::new(b"protocol_fees");
 pub static HOOKS_PARAMETERS: Item<Option<HooksParameters>, Json> = Item::new(b"hooks_parameters");
 
-/// An action that waits until the hooks contract has been told about it. The pair does nothing
-/// else in the meantime.
-pub static PENDING_ACTION: Item<PendingAction, Json> = Item::new(b"pending_action");
+/// What the pair is in the middle of, while other contracts are running. It does nothing else in the
+/// meantime.
+pub static PENDING: Item<Pending, Json> = Item::new(b"pending");
 
 #[cw_serde]
-pub struct PendingAction {
-    pub sender: Addr,
-    pub msg: ExecuteMsg,
+pub enum Pending {
+    /// An action that waits until the hooks contract has been told about it.
+    Action { sender: Addr, msg: ExecuteMsg },
+    /// Two tokens are being paid out. Until the second payment is done, that token is still in the
+    /// pair but not in its books, so it looks like a payment by whoever calls the pair.
+    Payout {
+        /// What the action returns in the end.
+        data: Option<Binary>,
+    },
 }
 
 static LEVEL0: Item<Bytes32> = Item::new(b"bin_tree_level0");

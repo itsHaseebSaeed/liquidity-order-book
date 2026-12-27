@@ -25,9 +25,8 @@ pub const DEFAULT_PAGE_SIZE: u32 = 10;
 pub const MAX_PAGE_SIZE: u32 = 100;
 
 /// The mapping from account to token id to account balance. The account is added as a suffix, which
-/// makes one Keymap for each account.
-/// There are no entries for balances of
-/// zero, so this is also the list of all bins in which an account has liquidity.
+/// makes one Keymap for each account. There are no entries for balances of zero, so this is also the
+/// list of all bins in which an account has liquidity.
 static BALANCES: Keymap<u32, Uint256> = Keymap::new(b"balances");
 
 /// The mapping from token id to total supply.

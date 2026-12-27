@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn test_clone() {
         let config = LiquidityConfigurations::new(100, 200, 1).unwrap();
-        let cloned_config = config.clone();
+        let cloned_config = config;
         assert_eq!(config, cloned_config);
     }
 }

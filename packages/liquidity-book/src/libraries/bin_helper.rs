@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn test_get_shares_and_effective_amounts_in_delta_liquidity_adjustment() {
         // Assume these constants based on your SCALE and SCALE_OFFSET values
-        let _scale = U256::from(SCALE);
+        let _scale = SCALE;
         let scale_offset = U256::from(SCALE_OFFSET);
 
         // Sample input values to trigger the condition

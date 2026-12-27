@@ -1,22 +1,23 @@
 //! A simulated chain running the contracts of this repository.
 
-use crate::compat;
+use crate::{compat, tokens};
 use anyhow::Result as AnyResult;
 use cosmwasm_std::{
-    to_binary, Addr, Binary, BlockInfo, ContractInfo, Empty, Reply, StdResult, SubMsgResult,
-    Timestamp, Uint128, Uint256,
+    from_binary, to_binary, Addr, Binary, BlockInfo, Coin, ContractInfo, Empty, Reply, StdResult,
+    SubMsgResult, Timestamp, Uint128, Uint256,
 };
 use liquidity_book::{
     core::TokenType,
     interfaces::{lb_factory, lb_pair, lb_router},
     libraries::{Bytes32, LiquidityConfigurations},
 };
-use serde::{de::DeserializeOwned, Serialize};
-use shade_multi_test::multi::snip20::Snip20;
+use serde::{
+    de::{DeserializeOwned, IgnoredAny},
+    Serialize,
+};
 use shade_protocol::{
     multi_test::{App, AppResponse, Contract, ContractWrapper, Executor},
     snip20,
-    utils::{InstantiateCallback, MultiTestable},
 };
 
 pub const ID_ONE: u32 = 1 << 23;
@@ -62,6 +63,12 @@ pub fn event_attributes(res: &AppResponse, ty: &str, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a contract returned as data.
+#[track_caller]
+pub fn data<T: DeserializeOwned>(res: &AppResponse) -> T {
+    from_binary(res.data.as_ref().expect("no data")).unwrap()
+}
+
 pub struct World {
     pub app: App,
     pub admin: Addr,
@@ -82,7 +89,16 @@ impl World {
     }
 
     pub fn with_active_id(active_id: u32) -> Self {
-        let mut world = Self::without_pair();
+        Self::without_pair().and_pair(active_id)
+    }
+
+    /// Like `new`, but the tokens tell registered contracts about every payment.
+    pub fn with_talkative_tokens() -> Self {
+        Self::with_tokens(tokens::talkative).and_pair(ID_ONE)
+    }
+
+    fn and_pair(self, active_id: u32) -> Self {
+        let mut world = self;
         let (token_x, token_y) = (world.token_x.clone(), world.token_y.clone());
         world.pair = world
             .create_pair(&token_x, &token_y, active_id, DEFAULT_BIN_STEP)
@@ -91,6 +107,10 @@ impl World {
     }
 
     pub fn without_pair() -> Self {
+        Self::with_tokens(tokens::plain)
+    }
+
+    fn with_tokens(token: fn() -> BoxedContract) -> Self {
         let mut app = App::default();
         app.set_block(BlockInfo {
             height: 1,
@@ -101,9 +121,9 @@ impl World {
 
         let admin = addr("admin");
         let fee_recipient = addr("fee_recipient");
-        let token_x = init_token(&mut app, &admin, "XXX");
-        let token_y = init_token(&mut app, &admin, "YYY");
-        let token_z = init_token(&mut app, &admin, "ZZZ");
+        let token_x = init_token(&mut app, &admin, "XXX", token());
+        let token_y = init_token(&mut app, &admin, "YYY", token());
+        let token_z = init_token(&mut app, &admin, "ZZZ", token());
         let factory = compat::init_factory(&mut app, &admin, &fee_recipient);
 
         let router_code = app.store_code(compat::router());
@@ -158,6 +178,32 @@ impl World {
         self.app
             .execute_contract(sender.clone(), contract, msg, &[])
             .map_err(|err| anyhow::anyhow!(root(err)))
+    }
+
+    /// Like `exec`, but with a coin attached.
+    pub fn exec_with_coin<T: Serialize + std::fmt::Debug>(
+        &mut self,
+        sender: &Addr,
+        contract: &ContractInfo,
+        msg: &T,
+    ) -> AnyResult<AppResponse> {
+        let coins = vec![Coin::new(5, "uscrt")];
+        self.app.init_modules(|router, _, storage| {
+            router
+                .bank
+                .init_balance(storage, sender, coins.clone())
+                .unwrap()
+        });
+        self.app
+            .execute_contract(sender.clone(), contract, msg, &coins)
+            .map_err(|err| anyhow::anyhow!(root(err)))
+    }
+
+    /// The message that a query failed with.
+    pub fn query_error(&self, contract: &ContractInfo, msg: &impl Serialize) -> String {
+        self.query::<IgnoredAny>(contract, msg)
+            .expect_err("the query should have failed")
+            .to_string()
     }
 
     pub fn exec_factory(
@@ -254,6 +300,19 @@ impl World {
     }
 
     // ---- tokens ----
+
+    /// The tokens with these letters, like "xyz". Every world has its own addresses.
+    pub fn tokens(&self, letters: &str) -> Vec<ContractInfo> {
+        letters
+            .chars()
+            .map(|letter| match letter {
+                'x' => self.token_x.clone(),
+                'y' => self.token_y.clone(),
+                'z' => self.token_z.clone(),
+                _ => panic!("no token {letter}"),
+            })
+            .collect()
+    }
 
     pub fn fund(&mut self, user: &Addr, token: &ContractInfo, amount: u128) {
         let admin = self.admin.clone();
@@ -511,8 +570,8 @@ impl World {
     }
 }
 
-fn init_token(app: &mut App, admin: &Addr, symbol: &str) -> ContractInfo {
-    let info = snip20::InstantiateMsg {
+fn init_token(app: &mut App, admin: &Addr, symbol: &str, contract: BoxedContract) -> ContractInfo {
+    let msg = snip20::InstantiateMsg {
         name: symbol.to_string(),
         admin: Some(admin.to_string()),
         symbol: symbol.to_string(),
@@ -528,13 +587,11 @@ fn init_token(app: &mut App, admin: &Addr, symbol: &str) -> ContractInfo {
             enable_burn: None,
             enable_transfer: Some(true),
         }),
-    }
-    .test_init(Snip20::default(), app, admin.clone(), symbol, &[])
-    .unwrap();
-    let info = ContractInfo {
-        address: info.address,
-        code_hash: info.code_hash,
     };
+    let code = app.store_code(contract);
+    let info = app
+        .instantiate_contract(code, admin.clone(), &msg, &[], symbol, None)
+        .unwrap();
     app.execute_contract(
         admin.clone(),
         &info,

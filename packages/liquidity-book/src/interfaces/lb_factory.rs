@@ -92,6 +92,8 @@ pub enum LbFactoryError {
     OnlyPendingOwner,
     #[error("Only SNIP-20 tokens are supported!")]
     TokenNotSupported,
+    #[error("Native coins are not accepted!")]
+    NativeCoins,
     #[error("There is nothing at index {index}!")]
     IndexOutOfBounds { index: u32 },
     #[error("Transaction is blocked by contract status!")]

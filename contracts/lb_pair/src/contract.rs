@@ -8,7 +8,6 @@ use crate::{
 };
 use cosmwasm_std::{
     entry_point, to_binary, Binary, Deps, DepsMut, Env, MessageInfo, Reply, Response, SubMsg,
-    SubMsgResult,
 };
 use liquidity_book::{
     core::TokenType,
@@ -17,6 +16,7 @@ use liquidity_book::{
 };
 use secret_toolkit::{snip20::set_viewing_key_msg, viewing_key::VIEWING_KEY_PREFIX};
 
+/// The hooks contract knows about the pending action.
 const BEFORE_HOOK_REPLY_ID: u64 = 1;
 
 #[entry_point]
@@ -95,7 +95,7 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
     if !info.funds.is_empty() {
         return Err(Error::NativeCoins);
     }
-    if PENDING_ACTION.may_load(deps.storage)?.is_some() {
+    if PENDING.may_load(deps.storage)?.is_some() {
         return Err(Error::Locked);
     }
     check_status(deps.as_ref(), &msg)?;
@@ -108,9 +108,9 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
         | ExecuteMsg::BatchTransferFrom { .. } => {
             match before_hook(deps.as_ref(), &env, &info.sender, &msg)? {
                 Some(hook) => {
-                    PENDING_ACTION.save(
+                    PENDING.save(
                         deps.storage,
-                        &PendingAction {
+                        &Pending::Action {
                             sender: info.sender,
                             msg,
                         },
@@ -203,17 +203,21 @@ fn check_status(deps: Deps, msg: &ExecuteMsg) -> Result<()> {
 
 #[entry_point]
 pub fn reply(deps: DepsMut, env: Env, msg: Reply) -> Result<Response> {
-    match (msg.id, msg.result) {
-        // The hooks contract knows about the action, so now it can happen.
-        (BEFORE_HOOK_REPLY_ID, SubMsgResult::Ok(_)) => {
-            let PendingAction { sender, msg } = PENDING_ACTION.load(deps.storage)?;
-            PENDING_ACTION.remove(deps.storage);
+    let pending = PENDING.load(deps.storage)?;
+    PENDING.remove(deps.storage);
 
+    match (msg.id, pending) {
+        (BEFORE_HOOK_REPLY_ID, Pending::Action { sender, msg }) => {
             let info = MessageInfo {
                 sender,
                 funds: vec![],
             };
             run(deps, env, info, msg)
+        }
+        (PAYOUT_REPLY_ID, Pending::Payout { data }) => {
+            let mut response = Response::new();
+            response.data = data;
+            Ok(response)
         }
         _ => Err(Error::UnknownReplyId { id: msg.id }),
     }

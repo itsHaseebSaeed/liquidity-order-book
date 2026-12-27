@@ -73,7 +73,7 @@ pub enum LbPairError {
     OnlyFactoryOwner,
     #[error("The LB pair cannot be the recipient!")]
     InvalidRecipient,
-    #[error("The LB pair is waiting for its hooks contract!")]
+    #[error("The LB pair is in the middle of something!")]
     Locked,
     #[error("Native coins are not accepted!")]
     NativeCoins,

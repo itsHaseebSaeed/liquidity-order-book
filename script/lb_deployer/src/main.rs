@@ -694,7 +694,7 @@ impl Default for DeployedContractInfo {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeployedContracts {
     pub snip20: DeployedContractInfo,
     pub snip25: DeployedContractInfo,
@@ -702,19 +702,6 @@ pub struct DeployedContracts {
     pub lb_pair: DeployedContractInfo,
     pub lb_router: DeployedContractInfo,
     pub lb_quoter: DeployedContractInfo,
-}
-
-impl DeployedContracts {
-    pub fn new() -> Self {
-        DeployedContracts {
-            snip20: DeployedContractInfo::default(),
-            snip25: DeployedContractInfo::default(),
-            lb_factory: DeployedContractInfo::default(),
-            lb_pair: DeployedContractInfo::default(),
-            lb_router: DeployedContractInfo::default(),
-            lb_quoter: DeployedContractInfo::default(),
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]

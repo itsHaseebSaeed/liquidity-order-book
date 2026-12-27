@@ -266,11 +266,9 @@ fn swap(
         },
     )?;
 
-    Ok(Response::new()
-        .set_data(amounts_out)
-        .add_events(events)
-        .add_messages(transfer(deps.storage, amounts_out, &to)?)
-        .add_messages(after_hook))
+    let response = Response::new().set_data(amounts_out).add_events(events);
+
+    Ok(pay_out(deps.storage, response, amounts_out, &to)?.add_messages(after_hook))
 }
 
 /// Mint liquidity tokens by depositing tokens into the pool.
@@ -368,15 +366,15 @@ fn mint(
         },
     )?;
 
-    Ok(Response::new()
+    let response = Response::new()
         .set_data(to_binary(&MintResponse {
             amounts_received,
             amounts_left,
             liquidity_minted,
         })?)
-        .add_events(events)
-        .add_messages(transfer(deps.storage, amounts_left, &refund_to)?)
-        .add_messages(after_hook))
+        .add_events(events);
+
+    Ok(pay_out(deps.storage, response, amounts_left, &refund_to)?.add_messages(after_hook))
 }
 
 /// Helper function to update a bin during minting.
@@ -550,11 +548,11 @@ fn burn(
         },
     )?;
 
-    Ok(Response::new()
+    let response = Response::new()
         .set_data(to_binary(&BurnResponse { amounts })?)
-        .add_events(events)
-        .add_messages(transfer(deps.storage, amounts_out, &to)?)
-        .add_messages(after_hook))
+        .add_events(events);
+
+    Ok(pay_out(deps.storage, response, amounts_out, &to)?.add_messages(after_hook))
 }
 
 /// Transfers liquidity to somebody else.
@@ -628,16 +626,17 @@ pub fn collect_protocol_fees(deps: DepsMut, info: MessageInfo) -> Result<Respons
     RESERVES.save(deps.storage, &reserves)?;
     PROTOCOL_FEES.save(deps.storage, &ones)?;
 
-    Ok(response
-        .add_event(Event::collected_protocol_fees(
-            &info.sender,
-            &collected_protocol_fees,
-        ))
-        .add_messages(transfer(
-            deps.storage,
-            collected_protocol_fees,
-            &info.sender,
-        )?))
+    let response = response.add_event(Event::collected_protocol_fees(
+        &info.sender,
+        &collected_protocol_fees,
+    ));
+
+    pay_out(
+        deps.storage,
+        response,
+        collected_protocol_fees,
+        &info.sender,
+    )
 }
 
 /// Increase the length of the oracle used by the pool.

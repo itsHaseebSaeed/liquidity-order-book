@@ -34,7 +34,7 @@ impl Call {
         }
     }
 
-    fn into_message(self) -> CosmosMsg {
+    pub fn into_message(self) -> CosmosMsg {
         WasmMsg::Execute {
             contract_addr: self.contract.address.to_string(),
             code_hash: self.contract.code_hash,

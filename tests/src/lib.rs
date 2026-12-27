@@ -2,5 +2,13 @@
 
 mod attacker;
 mod compat;
-mod exploits;
 mod harness;
+mod tokens;
+
+mod exploits;
+mod factory;
+mod hooks;
+mod lp_token;
+mod pair;
+mod quoter;
+mod router;

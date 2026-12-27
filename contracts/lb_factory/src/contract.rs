@@ -40,6 +40,10 @@ pub fn instantiate(
 
 #[entry_point]
 pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> Result<Response> {
+    if !info.funds.is_empty() {
+        return Err(Error::NativeCoins);
+    }
+
     // Two messages are not for the owner: anybody can create a pair from an open preset, and a new
     // owner accepts the ownership.
     match &msg {
