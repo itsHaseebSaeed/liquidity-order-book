@@ -37,8 +37,8 @@ incremental = false
 overflow-checks = true
 
 [patch.crates-io]
-secret-sdk-proto = { git = "https://github.com/kent-3/secret-rust", branch = "main" }
-secretrs = { git = "https://github.com/kent-3/secret-rust", branch = "main" }
+secret-sdk-proto = { git = "https://github.com/kent-3/secret-rust", rev = "8d35dd9a0ac5eef1eb6eb0fca2c356cc669e3b2f" }
+secretrs = { git = "https://github.com/kent-3/secret-rust", rev = "8d35dd9a0ac5eef1eb6eb0fca2c356cc669e3b2f" }
 
 [workspace.dependencies]
 liquidity-book = { path = "packages/liquidity-book" }
@@ -48,7 +48,8 @@ serde = { version = "1.0.217" }
 serde_json = { version = "1.0.134" }
 serde-json-wasm = { version = "1.0.1" }
 base64 = "0.22.1"
-ethnum = { version = "1.5.0" }
+# newer 1.5.x releases need Rust 1.82
+ethnum = { version = "=1.5.0" }
 thiserror = { version = "2.0.9" }
 anyhow = "1.0.95"
 primitive-types = { version = "0.13.1", default-features = false }
@@ -81,10 +82,10 @@ features = ["snip20", "storage", "viewing-key", "permit"]
 # TODO: stop depending on dis
 [workspace.dependencies.shade-protocol]
 git = "https://github.com/securesecrets/shade"
-branch = "orderbook/library"
+rev = "9a9a2da00992848e76de70267bce354f1b6dae82"
 features = ["admin"]
 
 [workspace.dependencies.shade-multi-test]
 git = "https://github.com/securesecrets/shade"
-branch = "orderbook/library"
+rev = "9a9a2da00992848e76de70267bce354f1b6dae82"
 features = ["snip20", "query_auth"]
