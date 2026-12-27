@@ -21,6 +21,7 @@ This page lists where the contracts differ from [Joe-V2](https://github.com/trad
 - There is a pause switch with three positions: `Active`, `LpWithdrawOnly` and `FreezeAll`. The owner of the factory decides.
 - The pair refuses every other message while a "before" hook runs, and between two payments of one action. During an "after" hook the action is complete, so the hooks contract can use the pair again; the original does not allow that.
 - Payments are made with `Transfer`, so the recipient is not called.
+- Between two payments the pair is locked. It opens again with a message to itself, `FinishPayout`, and not with a reply to the second payment: old token contracts (CosmWasm 0.10) lose the way back to the router when they are asked for a reply. A hooks contract does get asked for one, so it has to be a newer contract (CosmWasm 1.0).
 - Hooks can fail an action, but they cannot change it. There are no hooks for flash loans.
 - The history of the oracle starts when somebody switches it on. Earlier times are "too old"; the original answers for them with the price of the first swap that it sees.
 - On Secret Network, every message carries the code hash of its target. When the admin of a token replaces its code, a pair cannot use the token, and nobody can withdraw it, until the owner of the factory sends the new code hash with `UpdateCodeHashesOnPair`. The address of a token never changes, and the pair refuses a hash that does not work.

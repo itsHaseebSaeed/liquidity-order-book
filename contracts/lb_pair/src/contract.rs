@@ -95,7 +95,8 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
     if !info.funds.is_empty() {
         return Err(Error::NativeCoins);
     }
-    if PENDING.may_load(deps.storage)?.is_some() {
+    let locked = PENDING.may_load(deps.storage)?.is_some();
+    if locked && msg != (ExecuteMsg::FinishPayout {}) {
         return Err(Error::Locked);
     }
     check_status(deps.as_ref(), &msg)?;
@@ -121,7 +122,7 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
                 None => run(deps, env, info, msg),
             }
         }
-        ExecuteMsg::CollectProtocolFees {} => collect_protocol_fees(deps, info),
+        ExecuteMsg::CollectProtocolFees {} => collect_protocol_fees(deps, &env, info),
         ExecuteMsg::IncreaseOracleLength { new_length } => {
             increase_oracle_length(deps, env, info, new_length)
         }
@@ -180,7 +181,20 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
         ExecuteMsg::SetContractStatus { contract_status } => {
             set_contract_status(deps, info, contract_status)
         }
+        ExecuteMsg::FinishPayout {} => finish_payout(deps, &env, &info),
     }
+}
+
+/// Both payments are done, so the pair is open again.
+fn finish_payout(deps: DepsMut, env: &Env, info: &MessageInfo) -> Result<Response> {
+    if info.sender != env.contract.address {
+        return Err(Error::OnlySelf);
+    }
+    match PENDING.may_load(deps.storage)? {
+        Some(Pending::Payout) => PENDING.remove(deps.storage),
+        _ => return Err(Error::InvalidInput),
+    }
+    Ok(Response::new())
 }
 
 /// Returns an error if the contract status does not allow this message at the moment.
@@ -204,7 +218,8 @@ fn check_status(deps: Deps, msg: &ExecuteMsg) -> Result<()> {
         | ExecuteMsg::CreateViewingKey { .. }
         | ExecuteMsg::SetViewingKey { .. }
         | ExecuteMsg::RevokePermit { .. }
-        | ExecuteMsg::SetContractStatus { .. } => true,
+        | ExecuteMsg::SetContractStatus { .. }
+        | ExecuteMsg::FinishPayout {} => true,
     };
 
     if allowed {
@@ -226,11 +241,6 @@ pub fn reply(deps: DepsMut, env: Env, msg: Reply) -> Result<Response> {
                 funds: vec![],
             };
             run(deps, env, info, msg)
-        }
-        (PAYOUT_REPLY_ID, Pending::Payout { data }) => {
-            let mut response = Response::new();
-            response.data = data;
-            Ok(response)
         }
         _ => Err(Error::UnknownReplyId { id: msg.id }),
     }
@@ -327,7 +337,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary> {
 mod tests {
     use super::*;
     use cosmwasm_std::{
-        testing::{mock_dependencies, mock_env},
+        testing::{mock_dependencies, mock_env, mock_info},
         Addr, SubMsgResponse, SubMsgResult,
     };
 
@@ -347,27 +357,58 @@ mod tests {
             sender: Addr::unchecked("alice"),
             msg: ExecuteMsg::ForceDecay {},
         };
-        let payout = Pending::Payout {
-            data: Some(Binary::from(b"data")),
-        };
-        for (id, pending) in [
-            (PAYOUT_REPLY_ID, &action),
-            (BEFORE_HOOK_REPLY_ID, &payout),
-            (99, &payout),
-        ] {
+        for (id, pending) in [(BEFORE_HOOK_REPLY_ID, &Pending::Payout), (99, &action)] {
             PENDING.save(deps.as_mut().storage, pending).unwrap();
             let error = reply_with(deps.as_mut(), id).unwrap_err();
             assert!(matches!(error, Error::UnknownReplyId { id: found } if found == id));
         }
 
-        PENDING.save(deps.as_mut().storage, &payout).unwrap();
-        let response = reply_with(deps.as_mut(), PAYOUT_REPLY_ID).unwrap();
-        assert_eq!(response.data, Some(Binary::from(b"data")));
-        assert!(PENDING.may_load(&deps.storage).unwrap().is_none());
-
         // only actions of users have hooks
         PENDING.save(deps.as_mut().storage, &action).unwrap();
         let error = reply_with(deps.as_mut(), BEFORE_HOOK_REPLY_ID).unwrap_err();
         assert!(matches!(error, Error::InvalidInput));
+    }
+
+    #[test]
+    fn only_the_pair_itself_can_finish_a_payout() {
+        let mut deps = mock_dependencies();
+        let env = mock_env();
+        CONTRACT_STATUS
+            .save(&mut deps.storage, &ContractStatus::Active)
+            .unwrap();
+        let mut finish = |sender: &str, pending: Option<Pending>| {
+            match pending {
+                Some(pending) => PENDING.save(&mut deps.storage, &pending).unwrap(),
+                None => PENDING.remove(&mut deps.storage),
+            }
+            let info = mock_info(sender, &[]);
+            let result = execute(
+                deps.as_mut(),
+                env.clone(),
+                info,
+                ExecuteMsg::FinishPayout {},
+            );
+            (result, PENDING.may_load(&deps.storage).unwrap())
+        };
+        let action = Pending::Action {
+            sender: Addr::unchecked("alice"),
+            msg: ExecuteMsg::ForceDecay {},
+        };
+        let itself = env.contract.address.as_str();
+
+        let (result, left) = finish("alice", Some(Pending::Payout));
+        assert!(matches!(result, Err(Error::OnlySelf)));
+        assert_eq!(left, Some(Pending::Payout));
+        assert!(matches!(finish("alice", None).0, Err(Error::OnlySelf)));
+
+        // it does not end the wait for a hook
+        let (result, left) = finish(itself, Some(action.clone()));
+        assert!(matches!(result, Err(Error::InvalidInput)));
+        assert_eq!(left, Some(action));
+        assert!(matches!(finish(itself, None).0, Err(Error::InvalidInput)));
+
+        let (result, left) = finish(itself, Some(Pending::Payout));
+        assert_eq!(result.unwrap(), Response::new());
+        assert_eq!(left, None);
     }
 }

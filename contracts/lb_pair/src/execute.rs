@@ -270,7 +270,7 @@ fn swap(
 
     let response = Response::new().set_data(amounts_out).add_events(events);
 
-    Ok(pay_out(deps.storage, response, amounts_out, &to)?.add_messages(after_hook))
+    Ok(pay_out(deps.storage, &env, response, amounts_out, &to)?.add_messages(after_hook))
 }
 
 /// Mint liquidity tokens by depositing tokens into the pool.
@@ -376,7 +376,7 @@ fn mint(
         })?)
         .add_events(events);
 
-    Ok(pay_out(deps.storage, response, amounts_left, &refund_to)?.add_messages(after_hook))
+    Ok(pay_out(deps.storage, &env, response, amounts_left, &refund_to)?.add_messages(after_hook))
 }
 
 /// Helper function to update a bin during minting.
@@ -554,7 +554,7 @@ fn burn(
         .set_data(to_binary(&BurnResponse { amounts })?)
         .add_events(events);
 
-    Ok(pay_out(deps.storage, response, amounts_out, &to)?.add_messages(after_hook))
+    Ok(pay_out(deps.storage, &env, response, amounts_out, &to)?.add_messages(after_hook))
 }
 
 /// Transfers liquidity to somebody else.
@@ -603,7 +603,7 @@ fn batch_transfer_from(
 /// # Returns
 ///
 /// * `collected_protocol_fees` - The amounts of token X and token Y, as 32 bytes
-pub fn collect_protocol_fees(deps: DepsMut, info: MessageInfo) -> Result<Response> {
+pub fn collect_protocol_fees(deps: DepsMut, env: &Env, info: MessageInfo) -> Result<Response> {
     let recipient = FACTORY
         .load(deps.storage)?
         .get_fee_recipient(deps.querier)?;
@@ -635,6 +635,7 @@ pub fn collect_protocol_fees(deps: DepsMut, info: MessageInfo) -> Result<Respons
 
     pay_out(
         deps.storage,
+        env,
         response,
         collected_protocol_fees,
         &info.sender,

@@ -12,6 +12,7 @@ Every message that changes something, and who is allowed to send it. Contracts h
 | `collect_protocol_fees` | the fee recipient, who also gets the fees |
 | `set_static_fee_parameters`, `set_hooks_parameters`, `force_decay`, `update_code_hashes` | the factory |
 | `set_contract_status` | the owner of the factory |
+| `finish_payout` | the pair itself |
 | creating a pair | the factory |
 
 `swap` and `mint` use the tokens that arrived since the last action. They have to be sent **in the same transaction**, as the router does. Otherwise the next caller gets them.

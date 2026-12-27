@@ -604,6 +604,20 @@
           }
         },
         "additionalProperties": false
+      },
+      {
+        "description": "Only the pair sends this, to itself: two payments are done, and the pair is open again.",
+        "type": "object",
+        "required": [
+          "finish_payout"
+        ],
+        "properties": {
+          "finish_payout": {
+            "type": "object",
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
       }
     ],
     "definitions": {

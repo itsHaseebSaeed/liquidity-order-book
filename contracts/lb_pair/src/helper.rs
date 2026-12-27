@@ -1,13 +1,11 @@
 use crate::{state::*, Error, Result};
-use cosmwasm_std::{Addr, Deps, Env, Response, Storage, SubMsg};
+use cosmwasm_std::{Addr, Deps, Env, Response, Storage};
 use liquidity_book::{
     core::TokenType,
+    interfaces::lb_pair::{ExecuteMsg, ILbPair},
     libraries::{constants::MAX_FEE, Bytes32, PackedUint128Math, PairParameters},
 };
 use secret_toolkit::{crypto::ContractPrng, serialization::Json, storage::Item};
-
-/// The second of two payments is done.
-pub const PAYOUT_REPLY_ID: u64 = 2;
 
 /// The tokens that are in the pair right now, as reported by the token contracts.
 pub fn query_balances(deps: Deps, env: &Env) -> Result<(u128, u128)> {
@@ -34,7 +32,9 @@ pub fn query_balance(
 /// Transfers the encoded amounts to the recipient for both tokens, after the messages that are already
 /// in the response.
 ///
-/// The data of the response must be set already, because `Pending::Payout` keeps a copy.
+/// Two payments lock the pair. It ends the lock with a message to itself. A reply to the second
+/// payment would be simpler, but old token contracts break the replies of the contracts that called
+/// the pair.
 ///
 /// # Arguments
 ///
@@ -44,6 +44,7 @@ pub fn query_balance(
 /// * `recipient` - The recipient
 pub fn pay_out(
     storage: &mut dyn Storage,
+    env: &Env,
     response: Response,
     amounts: Bytes32,
     recipient: &Addr,
@@ -61,16 +62,12 @@ pub fn pay_out(
         return Ok(response.add_messages(pay_x).add_messages(pay_y));
     };
 
-    PENDING.save(
-        storage,
-        &Pending::Payout {
-            data: response.data.clone(),
-        },
-    )?;
+    PENDING.save(storage, &Pending::Payout)?;
 
     Ok(response
         .add_message(pay_x.clone())
-        .add_submessage(SubMsg::reply_on_success(pay_y.clone(), PAYOUT_REPLY_ID)))
+        .add_message(pay_y.clone())
+        .add_message(ILbPair(env.contract.clone()).execute(&ExecuteMsg::FinishPayout {})?))
 }
 
 /// Returns id of the next non-empty bin.
@@ -128,4 +125,48 @@ pub fn validate_recipient(deps: Deps, env: &Env, recipient: &str) -> Result<Addr
 pub fn random_bytes(env: &Env, purpose: &[u8]) -> Result<[u8; 32]> {
     let random = env.block.random.as_ref().ok_or(Error::MissingRandomness)?;
     Ok(ContractPrng::new(random.as_slice(), purpose).rand_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmwasm_std::{
+        testing::{mock_dependencies, mock_env},
+        ReplyOn,
+    };
+
+    /// Old token contracts (CosmWasm 0.10) lose the way back to the router if they are asked for a
+    /// reply. Then the chain refuses the whole transaction. Only `make test-local` can show that.
+    #[test]
+    fn payments_do_not_ask_for_a_reply() {
+        let mut deps = mock_dependencies();
+        let token = |name: &str| TokenType::CustomToken {
+            contract_addr: Addr::unchecked(name),
+            token_code_hash: String::new(),
+        };
+        TOKEN_X.save(&mut deps.storage, &token("x")).unwrap();
+        TOKEN_Y.save(&mut deps.storage, &token("y")).unwrap();
+
+        for (x, y, messages) in [(1, 1, 3), (1, 0, 1), (0, 1, 1), (0, 0, 0)] {
+            let response = pay_out(
+                &mut deps.storage,
+                &mock_env(),
+                Response::new(),
+                Bytes32::encode(x, y),
+                &Addr::unchecked("alice"),
+            )
+            .unwrap();
+            assert_eq!(response.messages.len(), messages);
+            assert!(response
+                .messages
+                .iter()
+                .all(|message| message.reply_on == ReplyOn::Never));
+            // it is only locked between two payments
+            assert_eq!(
+                PENDING.may_load(&deps.storage).unwrap().is_some(),
+                messages == 3
+            );
+            PENDING.remove(&mut deps.storage);
+        }
+    }
 }

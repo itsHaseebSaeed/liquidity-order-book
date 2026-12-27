@@ -75,6 +75,8 @@ pub enum LbPairError {
     InvalidRecipient,
     #[error("The LB pair is in the middle of something!")]
     Locked,
+    #[error("Only the pair itself can do that!")]
+    OnlySelf,
     #[error("Native coins are not accepted!")]
     NativeCoins,
     #[error("The block has no random number!")]
@@ -327,6 +329,8 @@ pub enum ExecuteMsg {
     SetContractStatus {
         contract_status: ContractStatus,
     },
+    /// Only the pair sends this, to itself: two payments are done, and the pair is open again.
+    FinishPayout {},
 }
 
 /// What users can do at the moment. The owner of the factory decides.

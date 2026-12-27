@@ -1,5 +1,5 @@
 use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Addr, Binary, StdResult, Storage};
+use cosmwasm_std::{Addr, StdResult, Storage};
 use ethnum::U256;
 use liquidity_book::{
     core::TokenType,
@@ -54,10 +54,7 @@ pub enum Pending {
     Action { sender: Addr, msg: ExecuteMsg },
     /// Two tokens are being paid out. Until the second payment is done, that token is still in the
     /// pair but not in its books, so it looks like a payment by whoever calls the pair.
-    Payout {
-        /// What the action returns in the end.
-        data: Option<Binary>,
-    },
+    Payout,
 }
 
 static LEVEL0: Item<Bytes32> = Item::new(b"bin_tree_level0");
