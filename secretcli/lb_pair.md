@@ -30,21 +30,7 @@ secretcli tx compute instantiate 1 '{
     "protocol_share": 1000,
     "max_volatility_accumulator": 350000
   },
-  "active_id": 8388608,
-  "lb_token_implementation": {
-    "id": 0,
-    "code_hash": ""
-  },
-  "viewing_key": "viewing_key",
-  "entropy": "entropy",
-  "admin_auth": {
-    "address": "secret1...foobar",
-    "code_hash": "0123456789ABCDEF"
-  },
-  "query_auth": {
-    "address": "secret1...foobar",
-    "code_hash": "0123456789ABCDEF"
-  }
+  "active_id": 8388608
 }'
 ```
 
@@ -61,13 +47,80 @@ secretcli tx compute execute secret1foobar '{
 }'
 ```
 
-### swap_tokens_invoke
+### burn
 
 ```sh
 secretcli tx compute execute secret1foobar '{
-  "swap": {
-    "swap_for_y": true,
-    "to": "secret1...recipient"
+  "burn": {
+    "from": "secret1...sender",
+    "to": "secret1...recipient",
+    "ids": [
+      8388608
+    ],
+    "amounts_to_burn": [
+      "1000000"
+    ]
+  }
+}'
+```
+
+### approve_for_all
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "approve_for_all": {
+    "spender": "secret1...foobar",
+    "approved": true
+  }
+}'
+```
+
+### batch_transfer_from
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "batch_transfer_from": {
+    "from": "secret1...sender",
+    "to": "secret1...recipient",
+    "ids": [
+      8388608
+    ],
+    "amounts": [
+      "1000000"
+    ]
+  }
+}'
+```
+
+### create_viewing_key
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "create_viewing_key": {
+    "entropy": "something random",
+    "padding": null
+  }
+}'
+```
+
+### set_viewing_key
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "set_viewing_key": {
+    "key": "a long and secret key",
+    "padding": null
+  }
+}'
+```
+
+### revoke_permit
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "revoke_permit": {
+    "permit_name": "the name of the permit",
+    "padding": null
   }
 }'
 ```
@@ -274,8 +327,8 @@ secretcli query compute query secret1foobar '{
 
 ```json
 {
-  "protocol_fee_x": 1000,
-  "protocol_fee_y": 1000
+  "protocol_fee_x": "1000",
+  "protocol_fee_y": "1000"
 }
 ```
 
@@ -438,11 +491,11 @@ secretcli query compute query secret1foobar '{
 }
 ```
 
-### get_lb_token
+### get_contract_status
 
 ```sh
 secretcli query compute query secret1foobar '{
-  "get_lb_token": {}
+  "get_contract_status": {}
 }'
 ```
 
@@ -450,19 +503,53 @@ secretcli query compute query secret1foobar '{
 
 ```json
 {
-  "lb_token": {
-    "address": "secret1...foobar",
-    "code_hash": "0123456789ABCDEF"
-  }
+  "contract_status": "active"
 }
 ```
 
-### get_lb_token_supply
+### total_supply
 
 ```sh
 secretcli query compute query secret1foobar '{
-  "get_lb_token_supply": {
-    "id": 1
+  "total_supply": {
+    "id": 8388608
+  }
+}'
+```
+
+#### Response
+
+```json
+"4200876899744891917384329470959789995640432360000000"
+```
+
+### balance_of
+
+```sh
+secretcli query compute query secret1foobar '{
+  "balance_of": {
+    "account": "secret1...sender",
+    "key": "the viewing key",
+    "id": 8388608
+  }
+}'
+```
+
+#### Response
+
+```json
+"4200876899744891917384329470959789995640432360000000"
+```
+
+### user_balances
+
+```sh
+secretcli query compute query secret1foobar '{
+  "user_balances": {
+    "account": "secret1...sender",
+    "key": "the viewing key",
+    "page": null,
+    "page_size": null
   }
 }'
 ```
@@ -471,7 +558,13 @@ secretcli query compute query secret1foobar '{
 
 ```json
 {
-  "total_supply": "4200876899744891917384329470959789995640432360000000"
+  "balances": [
+    {
+      "id": 8388608,
+      "balance": "4200876899744891917384329470959789995640432360000000"
+    }
+  ],
+  "total": 1
 }
 ```
 

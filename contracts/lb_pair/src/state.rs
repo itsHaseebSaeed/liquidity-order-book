@@ -1,9 +1,12 @@
 use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Addr, ContractInfo, StdResult, Storage};
+use cosmwasm_std::{Addr, StdResult, Storage};
 use ethnum::U256;
 use liquidity_book::{
     core::TokenType,
-    interfaces::{lb_factory::ILbFactory, lb_pair::ContractStatus},
+    interfaces::{
+        lb_factory::ILbFactory,
+        lb_pair::{ContractStatus, ExecuteMsg},
+    },
     libraries::{
         hooks::HooksParameters,
         math::{bit_math::BitMath, u24::U24},
@@ -15,66 +18,41 @@ use secret_toolkit::{
     storage::{Item, Keymap, KeymapBuilder, WithoutIter},
 };
 
-pub static STATE: Item<State> = Item::new(b"state");
-
 pub static CONTRACT_STATUS: Item<ContractStatus, Json> = Item::new(b"contract_status");
-pub static VIEWING_KEY: Item<String> = Item::new(b"contract_viewing_key");
+/// The keys that the pair uses to look up its own token balances.
+pub static VIEWING_KEY_X: Item<String> = Item::new(b"viewing_key_x");
+pub static VIEWING_KEY_Y: Item<String> = Item::new(b"viewing_key_y");
 
 pub static FACTORY: Item<ILbFactory> = Item::new(b"lb_factory");
-pub static LB_TOKEN: Item<ContractInfo> = Item::new(b"lb_token");
 
 pub static TOKEN_X: Item<TokenType, Json> = Item::new(b"token_x");
 pub static TOKEN_Y: Item<TokenType, Json> = Item::new(b"token_y");
 pub static BIN_STEP: Item<u16> = Item::new(b"bin_step");
 
+/// The reserves of each bin.
 pub static BINS: Keymap<u32, Bytes32, Bincode2, WithoutIter> =
     KeymapBuilder::new(b"bin_map").without_iter().build();
 
-pub static TREE: TreeUint24 = TreeUint24 {}; // see implementation below
+pub static TREE: TreeUint24 = TreeUint24; // see implementation below
 pub static ORACLE: Keymap<u16, OracleSample, Bincode2, WithoutIter> =
     KeymapBuilder::new(b"oracle").without_iter().build();
 
 pub static PARAMETERS: Item<PairParameters> = Item::new(b"pair_parameters");
+/// All tokens that the pair knows about: the reserves of all bins plus the protocol fees.
 pub static RESERVES: Item<Bytes32> = Item::new(b"reserves");
+/// Fees that the protocol can collect.
 pub static PROTOCOL_FEES: Item<Bytes32> = Item::new(b"protocol_fees");
-pub static HOOKS_PARAMETERS: Item<Option<HooksParameters>> = Item::new(b"hooks_parameters");
+pub static HOOKS_PARAMETERS: Item<Option<HooksParameters>, Json> = Item::new(b"hooks_parameters");
 
-pub static EPHEMERAL_LB_TOKEN: Item<EphemeralLbToken> = Item::new(b"ephemeral_lb_token");
-pub static EPHEMERAL_FLASH_LOAN: Item<EphemeralFlashLoan> = Item::new(b"ephemeral_flash_loan");
-
-// TODO: do we even need this?
-#[cw_serde]
-pub struct State {
-    pub creator: Addr,
-    pub admin_auth: ContractInfo,
-}
+/// An action that waits until the hooks contract has been told about it. The pair does nothing
+/// else in the meantime.
+pub static PENDING_ACTION: Item<PendingAction, Json> = Item::new(b"pending_action");
 
 #[cw_serde]
-pub struct EphemeralLbToken {
-    pub code_hash: String,
-}
-
-#[cw_serde]
-pub struct EphemeralFlashLoan {
-    pub reserves_before: Bytes32,
-    pub total_fees: Bytes32,
+pub struct PendingAction {
     pub sender: Addr,
-    pub receiver: Addr,
-    pub amounts: Bytes32,
+    pub msg: ExecuteMsg,
 }
-
-// TODO: (maybe) We could just have one storage key that can store any epehemeral storage
-// type, as long as they are serializable. But maybe it's better not to?
-// example:
-
-// pub const EPHEMERAL_STORAGE: Item<Binary> = Item::new(b"ephemeral_storage");
-//
-// EPHEMERAL_STORAGE.save(
-//     deps.storage,
-//     &to_binary(&EphemeralLbToken {
-//         code_hash: msg.lb_token_implementation.code_hash,
-//     })?,
-// )?;
 
 static LEVEL0: Item<Bytes32> = Item::new(b"bin_tree_level0");
 static LEVEL1: Keymap<Bytes32, Bytes32, Bincode2, WithoutIter> =
@@ -86,9 +64,14 @@ static LEVEL2: Keymap<Bytes32, Bytes32, Bincode2, WithoutIter> =
         .without_iter()
         .build();
 
-pub struct TreeUint24 {}
+/// The ids of all bins that have liquidity.
+///
+/// Can store 256^3 = 2^24 values. Each bit of the lowest level says whether a bin has liquidity, and
+/// each bit of the other levels says whether there is any bit set below it.
+pub struct TreeUint24;
 
 impl TreeUint24 {
+    #[cfg(test)]
     pub fn contains(&self, storage: &dyn Storage, id: u32) -> bool {
         let key2 = U256::from(id) >> 8u8;
 
@@ -164,7 +147,7 @@ impl TreeUint24 {
                 let value1 = leaves & !(U256::ONE << (key2 & U256::from(u8::MAX)));
                 LEVEL1.insert(storage, &key1.to_le_bytes(), &value1.to_le_bytes())?;
 
-                if leaves == U256::ZERO {
+                if value1 == U256::ZERO {
                     let value0 = U256::from_le_bytes(LEVEL0.load(storage).unwrap_or([0u8; 32]))
                         & !(U256::ONE << (key1 & U256::from(u8::MAX)));
                     LEVEL0.save(storage, &value0.to_le_bytes())?;
@@ -337,105 +320,60 @@ impl TreeUint24 {
     }
 }
 
-pub trait TreeUint24Trait {
-    fn contains(&self, storage: &dyn Storage, id: u32) -> bool;
-    fn add(&mut self, storage: &mut dyn Storage, id: u32) -> bool;
-    fn remove(&mut self, storage: &mut dyn Storage, id: u32) -> bool;
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmwasm_std::testing::MockStorage;
+    use std::collections::BTreeSet;
 
-impl TreeUint24Trait for Item<'_, Bytes32> {
-    fn contains(&self, storage: &dyn Storage, id: u32) -> bool {
-        let key2 = U256::from(id) >> 8u8;
+    /// Bins of different leaves, branches and trunks of the tree, and both ends.
+    const IDS: [u32; 14] = [
+        1, 2, 255, 256, 257, 65_535, 65_536, 65_537, 8_388_607, 8_388_608, 8_388_609, 8_454_144,
+        16_777_213, 16_777_214,
+    ];
 
-        let bucket = U256::from_le_bytes(
-            LEVEL2
-                .get(storage, &key2.to_le_bytes())
-                .unwrap_or([0u8; 32]),
-        );
-
-        let bit_position = U256::ONE << (id & 255u32);
-
-        (bucket & bit_position) != U256::ZERO
+    fn check(storage: &MockStorage, expected: &BTreeSet<u32>) {
+        for id in IDS {
+            assert_eq!(TREE.contains(storage, id), expected.contains(&id), "{id}");
+            assert_eq!(
+                TREE.find_first_right(storage, id),
+                expected
+                    .range(..id)
+                    .next_back()
+                    .copied()
+                    .unwrap_or(U24::MAX),
+                "right of {id} in {expected:?}"
+            );
+            assert_eq!(
+                TREE.find_first_left(storage, id),
+                expected.range(id + 1..).next().copied().unwrap_or(0),
+                "left of {id} in {expected:?}"
+            );
+        }
     }
 
-    fn add(&mut self, storage: &mut dyn Storage, id: u32) -> bool {
-        let key2 = U256::from(id) >> 8u8;
+    #[test]
+    fn the_tree_is_a_sorted_set() {
+        let mut storage = MockStorage::new();
+        let mut expected = BTreeSet::new();
+        check(&storage, &expected);
 
-        let leaves = U256::from_le_bytes(
-            LEVEL2
-                .get(storage, &key2.to_le_bytes())
-                .unwrap_or([0u8; 32]),
-        );
-        let new_leaves = leaves | U256::ONE << (id & u8::MAX as u32);
-
-        if leaves != new_leaves {
-            LEVEL2
-                .insert(storage, &key2.to_le_bytes(), &new_leaves.to_le_bytes())
-                .expect("why would this ever fail?");
-
-            if leaves == U256::ZERO {
-                let key1 = key2 >> 8u8;
-                let leaves = U256::from_le_bytes(
-                    LEVEL1
-                        .get(storage, &key1.to_le_bytes())
-                        .unwrap_or([0u8; 32]),
-                );
-
-                let value1 = leaves | (U256::ONE << (key2 & U256::from(u8::MAX)));
-
-                LEVEL1
-                    .insert(storage, &key1.to_le_bytes(), &value1.to_le_bytes())
-                    .expect("why would this ever fail?");
-
-                if leaves == U256::ZERO {
-                    let value0 = U256::from_le_bytes(self.load(storage).unwrap())
-                        | (U256::ONE << (key1 & U256::from(u8::MAX)));
-                    self.save(storage, &value0.to_le_bytes()).unwrap();
-                }
+        // add and remove in an order that empties every level at some point
+        for step in 0..3 {
+            for i in 0..IDS.len() {
+                let id = IDS[(i * 5 + step) % IDS.len()];
+                assert_eq!(TREE.add(&mut storage, id).unwrap(), expected.insert(id));
+                assert!(!TREE.add(&mut storage, id).unwrap());
+                check(&storage, &expected);
             }
-            return true;
-        }
-
-        false
-    }
-
-    fn remove(&mut self, storage: &mut dyn Storage, id: u32) -> bool {
-        let key2 = U256::from(id) >> 8u8;
-
-        let leaves = U256::from_le_bytes(
-            LEVEL2
-                .get(storage, &key2.to_le_bytes())
-                .unwrap_or([0u8; 32]),
-        );
-        let new_leaves = leaves & !(U256::ONE << (id & u8::MAX as u32));
-
-        if leaves != new_leaves {
-            LEVEL2
-                .insert(storage, &key2.to_le_bytes(), &new_leaves.to_le_bytes())
-                .expect("why would this ever fail?");
-
-            if new_leaves == U256::ZERO {
-                let key1 = key2 >> 8u8;
-                let leaves = U256::from_le_bytes(
-                    LEVEL1
-                        .get(storage, &key1.to_le_bytes())
-                        .unwrap_or([0u8; 32]),
-                );
-
-                let value1 = leaves & !(U256::ONE << (key2 & U256::from(u8::MAX)));
-                LEVEL1
-                    .insert(storage, &key1.to_le_bytes(), &value1.to_le_bytes())
-                    .expect("why would this ever fail?");
-
-                if leaves == U256::ZERO {
-                    let value0 = U256::from_le_bytes(self.load(storage).unwrap())
-                        & !(U256::ONE << (key1 & U256::from(u8::MAX)));
-                    self.save(storage, &value0.to_le_bytes()).unwrap();
-                }
+            for i in 0..IDS.len() {
+                let id = IDS[(i * 3 + step) % IDS.len()];
+                assert_eq!(TREE.remove(&mut storage, id).unwrap(), expected.remove(&id));
+                assert!(!TREE.remove(&mut storage, id).unwrap());
+                check(&storage, &expected);
             }
-            return true;
+            assert!(expected.is_empty());
+            assert_eq!(LEVEL0.load(&storage).unwrap(), [0u8; 32]);
         }
-
-        false
     }
 }

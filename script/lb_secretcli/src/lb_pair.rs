@@ -4,11 +4,8 @@ use cosmwasm_std::{Addr, ContractInfo, Uint128, Uint256};
 use ethnum::U256;
 use example_data::*;
 use liquidity_book::{
-    core::{RawContract, TokenType},
-    interfaces::{
-        lb_factory::{Implementation, StaticFeeParameters},
-        lb_pair::*,
-    },
+    core::TokenType,
+    interfaces::{lb_factory::StaticFeeParameters, lb_pair::*, lb_token::*},
     libraries::{math::uint256_to_u256::ConvertU256, pair_parameter_helper::PairParameters},
 };
 use std::{
@@ -90,7 +87,6 @@ pub fn main() -> io::Result<()> {
         .unwrap();
 
     let instantiate_msg = InstantiateMsg {
-        admin_auth: RawContract::example(),
         factory: ContractInfo::example(),
         token_x: TokenType::example(),
         token_y: TokenType::example(),
@@ -105,10 +101,6 @@ pub fn main() -> io::Result<()> {
             max_volatility_accumulator: preset.get_max_volatility_accumulator(),
         },
         active_id: ACTIVE_ID,
-        lb_token_implementation: Implementation::empty(),
-        viewing_key: String::from("viewing_key"),
-        entropy: String::from("entropy"),
-        query_auth: RawContract::example(),
     };
 
     writeln!(file, "## Instantiate Message\n")?;
@@ -121,9 +113,38 @@ pub fn main() -> io::Result<()> {
         to: Addr::recipient().to_string(),
     };
 
-    let swap_tokens_invoke = InvokeMsg::Swap {
-        swap_for_y: true,
+    let burn = ExecuteMsg::Burn {
+        from: Addr::sender().to_string(),
         to: Addr::recipient().to_string(),
+        ids: vec![ACTIVE_ID],
+        amounts_to_burn: vec![Uint256::from(1_000_000u128)],
+    };
+
+    let approve_for_all = ExecuteMsg::ApproveForAll {
+        spender: Addr::contract().to_string(),
+        approved: true,
+    };
+
+    let batch_transfer_from = ExecuteMsg::BatchTransferFrom {
+        from: Addr::sender().to_string(),
+        to: Addr::recipient().to_string(),
+        ids: vec![ACTIVE_ID],
+        amounts: vec![Uint256::from(1_000_000u128)],
+    };
+
+    let create_viewing_key = ExecuteMsg::CreateViewingKey {
+        entropy: "something random".to_string(),
+        padding: None,
+    };
+
+    let set_viewing_key = ExecuteMsg::SetViewingKey {
+        key: "a long and secret key".to_string(),
+        padding: None,
+    };
+
+    let revoke_permit = ExecuteMsg::RevokePermit {
+        permit_name: "the name of the permit".to_string(),
+        padding: None,
     };
 
     let collect_protocol_fees = ExecuteMsg::CollectProtocolFees {};
@@ -147,7 +168,12 @@ pub fn main() -> io::Result<()> {
     print_execute_messages!(
         file,
         swap_tokens,
-        swap_tokens_invoke,
+        burn,
+        approve_for_all,
+        batch_transfer_from,
+        create_viewing_key,
+        set_viewing_key,
+        revoke_permit,
         collect_protocol_fees,
         set_static_fee_parameters,
         force_decay,
@@ -195,8 +221,19 @@ pub fn main() -> io::Result<()> {
     };
 
     // not in joe-v2
-    let get_lb_token = QueryMsg::GetLbToken {};
-    let get_lb_token_supply = QueryMsg::GetLbTokenSupply { id: 1 };
+    let get_contract_status = QueryMsg::GetContractStatus {};
+    let total_supply = QueryMsg::TotalSupply { id: ACTIVE_ID };
+    let balance_of = QueryMsg::BalanceOf {
+        account: Addr::sender().to_string(),
+        key: "the viewing key".to_string(),
+        id: ACTIVE_ID,
+    };
+    let user_balances = QueryMsg::UserBalances {
+        account: Addr::sender().to_string(),
+        key: "the viewing key".to_string(),
+        page: None,
+        page_size: None,
+    };
     let get_bins = QueryMsg::GetBins {
         ids: vec![ACTIVE_ID - 1, ACTIVE_ID, ACTIVE_ID + 1],
     };
@@ -208,8 +245,8 @@ pub fn main() -> io::Result<()> {
 
     // Responses
 
-    let get_lb_token_response = LbTokenResponse {
-        lb_token: ContractInfo::example(),
+    let get_contract_status_response = ContractStatusResponse {
+        contract_status: ContractStatus::Active,
     };
     let get_factory_response = FactoryResponse {
         factory: Addr::contract(),
@@ -261,8 +298,8 @@ pub fn main() -> io::Result<()> {
         next_id: ACTIVE_ID + 1,
     };
     let get_protocol_fees_response = ProtocolFeesResponse {
-        protocol_fee_x: 1000,
-        protocol_fee_y: 1000,
+        protocol_fee_x: Uint128::new(1000),
+        protocol_fee_y: Uint128::new(1000),
     };
     let get_static_fee_parameters_response = StaticFeeParametersResponse {
         base_factor: preset.get_base_factor(),
@@ -310,8 +347,14 @@ pub fn main() -> io::Result<()> {
         fee: Uint128::from(100u128),
     };
 
-    let get_lb_token_supply_response = LbTokenSupplyResponse {
-        total_supply: total_liq,
+    let total_supply_response = total_liq;
+    let balance_of_response = total_liq;
+    let user_balances_response = UserBalancesResponse {
+        balances: vec![LbTokenBalance {
+            id: ACTIVE_ID,
+            balance: total_liq,
+        }],
+        total: 1,
     };
 
     print_query_messages_with_responses!(
@@ -340,8 +383,10 @@ pub fn main() -> io::Result<()> {
         (get_swap_in, get_swap_in_response),
         (get_swap_out, get_swap_out_response),
         // not in joe-v2
-        (get_lb_token, get_lb_token_response),
-        (get_lb_token_supply, get_lb_token_supply_response),
+        (get_contract_status, get_contract_status_response),
+        (total_supply, total_supply_response),
+        (balance_of, balance_of_response),
+        (user_balances, user_balances_response),
         (get_bins, get_bins_response),
         (get_all_bins, get_all_bins_response),
     );

@@ -3,7 +3,7 @@ mod example_data;
 use cosmwasm_std::{Addr, ContractInfo};
 use example_data::{ExampleData, VariousAddr, ACTIVE_ID, BIN_STEP};
 use liquidity_book::{
-    core::{RawContract, TokenType},
+    core::TokenType,
     interfaces::{lb_factory::*, lb_pair::LbPair},
 };
 use std::{
@@ -70,10 +70,8 @@ pub fn main() -> io::Result<()> {
     // -- Instantiate Message
 
     let instantiate_msg = InstantiateMsg {
-        admin_auth: RawContract::example(),
-        owner: Some(Addr::owner()),
-        fee_recipient: Addr::recipient(),
-        query_auth: RawContract::example(),
+        owner: Some(Addr::owner().to_string()),
+        fee_recipient: Addr::recipient().to_string(),
     };
 
     writeln!(file, "## Instantiate Message\n")?;
@@ -85,18 +83,12 @@ pub fn main() -> io::Result<()> {
         implementation: Implementation::example(),
     };
 
-    let set_lb_token_implementation = ExecuteMsg::SetLbTokenImplementation {
-        implementation: Implementation::example(),
-    };
-
     let create_lb_pair = ExecuteMsg::CreateLbPair {
         token_x: TokenType::example(),
         token_y: TokenType::example(),
         // note: active id is a function of price
         active_id: ACTIVE_ID,
         bin_step: BIN_STEP,
-        viewing_key: "api_key_etc".to_string(),
-        entropy: "shade rocks".to_string(),
     };
 
     // TODO - find out what are more reasonable example values
@@ -133,7 +125,7 @@ pub fn main() -> io::Result<()> {
     };
 
     let set_fee_recipient = ExecuteMsg::SetFeeRecipient {
-        fee_recipient: Addr::recipient(),
+        fee_recipient: Addr::recipient().to_string(),
     };
 
     let add_quote_asset = ExecuteMsg::AddQuoteAsset {
@@ -153,11 +145,20 @@ pub fn main() -> io::Result<()> {
         },
     };
 
+    let set_contract_status = ExecuteMsg::SetContractStatus {
+        contract_status: ContractStatus::FreezeAll,
+    };
+
+    let transfer_ownership = ExecuteMsg::TransferOwnership {
+        new_owner: Addr::admin().to_string(),
+    };
+
+    let accept_ownership = ExecuteMsg::AcceptOwnership {};
+
     writeln!(file, "## Execute Messages\n")?;
     print_execute_messages!(
         file,
         set_lb_pair_implementation,
-        set_lb_token_implementation,
         create_lb_pair,
         set_pair_preset,
         set_preset_open_state,
@@ -166,15 +167,22 @@ pub fn main() -> io::Result<()> {
         set_fee_recipient,
         add_quote_asset,
         remove_quote_asset,
-        force_decay
+        force_decay,
+        set_contract_status,
+        transfer_ownership,
+        accept_ownership
     );
 
     // -- Query Messages
 
+    let get_owner = QueryMsg::GetOwner {};
+    let get_owner_response = OwnerResponse {
+        owner: Addr::owner(),
+        pending_owner: None,
+    };
     let get_min_bin_step = QueryMsg::GetMinBinStep {};
     let get_fee_recipient = QueryMsg::GetFeeRecipient {};
     let get_lb_pair_implementation = QueryMsg::GetLbPairImplementation {};
-    let get_lb_token_implementation = QueryMsg::GetLbTokenImplementation {};
     let get_number_of_lb_pairs = QueryMsg::GetNumberOfLbPairs {};
     let get_lb_pair_at_index = QueryMsg::GetLbPairAtIndex { index: 0 };
     let get_number_of_quote_assets = QueryMsg::GetNumberOfQuoteAssets {};
@@ -203,9 +211,6 @@ pub fn main() -> io::Result<()> {
     };
     let get_lb_pair_implementation_response = LbPairImplementationResponse {
         lb_pair_implementation: Implementation::example(),
-    };
-    let get_lb_token_implementation_response = LbTokenImplementationResponse {
-        lb_token_implementation: Implementation::example(),
     };
     let get_number_of_lb_pairs_response = NumberOfLbPairsResponse { lb_pair_number: 1 };
 
@@ -258,15 +263,12 @@ pub fn main() -> io::Result<()> {
     writeln!(file, "## Query Messages with responses\n")?;
     print_query_messages_with_responses!(
         file,
+        (get_owner, get_owner_response),
         (get_min_bin_step, get_min_bin_step_response),
         (get_fee_recipient, get_fee_recipient_response),
         (
             get_lb_pair_implementation,
             get_lb_pair_implementation_response
-        ),
-        (
-            get_lb_token_implementation,
-            get_lb_token_implementation_response
         ),
         (get_number_of_lb_pairs, get_number_of_lb_pairs_response),
         (get_lb_pair_at_index, get_lb_pair_at_index_response),

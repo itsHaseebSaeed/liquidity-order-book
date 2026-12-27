@@ -272,6 +272,30 @@ impl PairParameters {
             .ok_or(PairParametersError::U128Overflow)
     }
 
+    /// Calculates the total fee at the highest possible volatility.
+    ///
+    /// # Arguments
+    ///
+    /// * `parameters` - The encoded pair parameters
+    /// * `bin_step` - The bin step (in basis points)
+    pub fn get_max_total_fee(&self, bin_step: u16) -> Result<u128, PairParametersError> {
+        let mut parameters = *self;
+        parameters
+            .set_volatility_accumulator(self.get_max_volatility_accumulator())?
+            .get_total_fee(bin_step)
+    }
+
+    /// Returns true if any of the static fee parameters is not zero.
+    pub fn has_static_fee_parameters(&self) -> bool {
+        self.get_base_factor() != 0
+            || self.get_filter_period() != 0
+            || self.get_decay_period() != 0
+            || self.get_reduction_factor() != 0
+            || self.get_variable_fee_control() != 0
+            || self.get_protocol_share() != 0
+            || self.get_max_volatility_accumulator() != 0
+    }
+
     /// Set the oracle id in the encoded pair parameters.
     ///
     /// # Arguments

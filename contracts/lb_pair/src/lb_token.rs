@@ -1,394 +1,341 @@
-#![allow(unused)]
+//! The liquidity token of the pair. Every bin has its own token, with the id of the bin.
 
-// Use this crate's custom Error type
-pub use liquidity_book::interfaces::lb_token2::LbTokenError as Error;
+// Use this module's custom Error type
+pub use liquidity_book::interfaces::lb_token::LbTokenError as Error;
 
 /// Alias for Result<T, LbTokenError>
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 
 use cosmwasm_std::{
-    Addr, Deps, DepsMut, Env, Event, MessageInfo, Response, StdError, StdResult, Uint256,
+    to_binary, Addr, Binary, Deps, DepsMut, Env, Event, MessageInfo, Response, StdError, StdResult,
+    Storage, Uint256,
 };
-use liquidity_book::interfaces::lb_token2::*;
+use liquidity_book::{core::pad_answer, interfaces::lb_token::*};
 use secret_toolkit::{
+    permit::{validate, RevokedPermits},
     serialization::Bincode2,
-    storage::{Item, Keymap, KeymapBuilder, WithoutIter},
+    storage::{Keymap, KeymapBuilder, WithoutIter},
+    viewing_key::{ViewingKey, ViewingKeyStore},
 };
+use serde::Serialize;
 
-// TODO: There is no TOTAL total supply function... which kinda makes sense, since there are so
-// many bins. It would cost more gas to always track the total supply, but maybe it's worth it?
-// This total supply would represent the "total liquidity" or the largest amount that can be swapped.
+const PREFIX_REVOKED_PERMITS: &str = "revoked_permits";
 
-// TODO: while we're at it, we could add even more state to track which bins each user has
-// liquidity in, and each user's total liquidity (does that even mean anything)? Technically,
-// we have the ability to iterate over the Keymap, though we should probably disable that for gas savings.
-// I think we should keep it for Balances, disable it for total supplies. because each user's
-// balances map is likely much smaller than the total supplies map. And if we keep a separate tally
-// of total supply, we never need to iterate over total supplies.
+pub const DEFAULT_PAGE_SIZE: u32 = 10;
+pub const MAX_PAGE_SIZE: u32 = 100;
 
-// TODO: U256 is serialized as a "0x" prefixed hex strings by default. Figure out how to make it
-// use bytes instead.
-// They give this example in the docs, but I would need to create a wrapper struct I guess:
-// #[derive(Deserialize, Serialize)]
-// struct Example {
-//     a: U256, // "0x2a"
-//     #[serde(with = "ethnum::serde::decimal")]
-//     b: I256, // "-42"
-//     #[serde(with = "ethnum::serde::prefixed")]
-//     c: U256, // "0x2a" or "42"
-//     #[serde(with = "ethnum::serde::permissive")]
-//     d: I256, // "-0x2a" or "-42" or -42
-//     #[serde(with = "ethnum::serde::bytes::be")]
-//     e: U256, // [0x2a, 0x00, ..., 0x00]
-//     #[serde(with = "ethnum::serde::bytes::le")]
-//     f: I256, // [0xd6, 0xff, ..., 0xff]
-//     #[serde(with = "ethnum::serde::compressed_bytes::be")]
-//     g: U256, // [0x2a]
-//     #[serde(with = "ethnum::serde::compressed_bytes::le")]
-//     h: I256, // [0xd6]
-// }
-
-// TODO: OR just use Uint256 instead?
-
-// NOTE: use address as suffix to create nested Keymaps for BALANCES and SPENDER_APPROVALS.
-
-// TODO: exploring this idea
-// TODO: I think this needs to be initialized during contract instantation, or the update function
-// will fail.
-/// global total supply tracker
-pub(crate) static TOTAL_SUPPLY: Item<Uint256> = Item::new(b"total_supply");
-
-/// The mapping from account to token id to account balance.
-pub(crate) static BALANCES: Keymap<u32, Uint256> = Keymap::new(b"balances");
+/// The mapping from account to token id to account balance. The account is added as a suffix, which
+/// makes one Keymap for each account.
+/// There are no entries for balances of
+/// zero, so this is also the list of all bins in which an account has liquidity.
+static BALANCES: Keymap<u32, Uint256> = Keymap::new(b"balances");
 
 /// The mapping from token id to total supply.
-pub(crate) static TOTAL_SUPPLIES: Keymap<u32, Uint256, Bincode2, WithoutIter> =
+static TOTAL_SUPPLIES: Keymap<u32, Uint256, Bincode2, WithoutIter> =
     KeymapBuilder::new(b"total_supplies").without_iter().build();
 
-/// Mapping from account to spender approvals.
-pub(crate) static SPENDER_APPROVALS: Keymap<String, bool> = Keymap::new(b"spender_approvals");
+/// Mapping from (account, spender) to approvals. There are only entries for approved spenders.
+static SPENDER_APPROVALS: Keymap<(Addr, Addr), bool, Bincode2, WithoutIter> =
+    KeymapBuilder::new(b"spender_approvals")
+        .without_iter()
+        .build();
 
-/// Modifier to check if the spender is approved for all.
-pub fn check_approval(deps: Deps, from: String, spender: String) -> Result<()> {
-    if !_is_approved_for_all(deps, &from, &spender) {
-        Err(Error::SpenderNotApproved { from, spender })
-    } else {
-        Ok(())
-    }
+// ---- queries ----
+
+/// Encodes the answer to a question that only the owner can ask.
+pub fn private(answer: &impl Serialize) -> StdResult<Binary> {
+    Ok(pad_answer(to_binary(answer)?, 256))
 }
-
-// TODO: once again, what to do about address zero?
-/// Modifier to check if the address is not zero or the contract itself.
-pub fn not_address_zero_or_this(env: Env, account: String) -> Result<()> {
-    _not_address_zero_or_this(env, account)
-}
-
-/// Modifier to check if the length of the arrays are equal.
-pub fn check_length(length_a: usize, length_b: usize) -> Result<()> {
-    _check_length(length_a, length_b)
-}
-
-// TODO: flatten these query responses?
 
 /// Returns the name of the token.
 pub fn name() -> String {
-    // Ok(NameResponse {
-    //     name: "Liquidity Book Token".to_string(),
-    // })
-
     "Liquidity Book Token".to_string()
 }
 
 /// Returns the symbol of the token, usually a shorter version of the name.
 pub fn symbol() -> String {
-    // Ok(SymbolResponse {
-    //     symbol: "LBT".to_string(),
-    // })
-
     "LBT".to_string()
 }
 
 /// Returns the total supply of token of type `id`.
-pub fn total_supply(deps: Deps, id: u32) -> Uint256 {
-    // TODO: decide
-
-    // Ok(TotalSupplyResponse {
-    //     total_supply: TOTAL_SUPPLIES.get(deps.storage, &id).unwrap_or_default(),
-    // })
-
-    // U256::from_be_bytes(TOTAL_SUPPLIES.get(deps.storage, &id).unwrap_or_default())
-
-    TOTAL_SUPPLIES.get(deps.storage, &id).unwrap_or_default()
+pub fn total_supply(storage: &dyn Storage, id: u32) -> Uint256 {
+    TOTAL_SUPPLIES.get(storage, &id).unwrap_or_default()
 }
 
-// TODO: viewing keys
-
 /// Returns the amount of tokens of type `id` owned by `account`.
-pub fn balance_of(deps: Deps, account: String, id: u32) -> Uint256 {
-    // Ok(BalanceResponse {
-    //     balance: BALANCES
-    //         .add_suffix(account.as_bytes())
-    //         .get(deps.storage, &id)
-    //         .unwrap_or_default(),
-    // })
-
+pub fn balance_of(storage: &dyn Storage, account: &Addr, id: u32) -> Uint256 {
     BALANCES
         .add_suffix(account.as_bytes())
-        .get(deps.storage, &id)
+        .get(storage, &id)
         .unwrap_or_default()
 }
 
-/// Return the balance of multiple (account/id) pairs.
-pub fn balance_of_batch(deps: Deps, accounts: Vec<String>, ids: Vec<u32>) -> Result<Vec<Uint256>> {
-    check_length(accounts.len(), ids.len())?;
-
-    let mut batch_balances = Vec::with_capacity(accounts.len());
-
-    for i in 0..accounts.len() {
-        batch_balances.push(balance_of(deps, accounts[i].clone(), ids[i]))
-    }
-
-    // Ok(BalanceBatchResponse {
-    //     balances: batch_balances,
-    // })
-
-    Ok(batch_balances)
+/// Return the balances of multiple token types.
+pub fn balance_of_batch(storage: &dyn Storage, account: &Addr, ids: &[u32]) -> Vec<Uint256> {
+    ids.iter()
+        .map(|id| balance_of(storage, account, *id))
+        .collect()
 }
 
 /// Returns true if `spender` is approved to transfer `owner`'s tokens or if `spender` is the `owner`.
-pub fn is_approved_for_all(deps: Deps, owner: String, spender: String) -> bool {
-    // Ok(ApprovalResponse {
-    //     approved: _is_approved_for_all(deps, &owner, &spender),
-    // })
-
-    _is_approved_for_all(deps, &owner, &spender)
+pub fn is_approved_for_all(storage: &dyn Storage, owner: &Addr, spender: &Addr) -> bool {
+    owner == spender
+        || SPENDER_APPROVALS
+            .get(storage, &(owner.clone(), spender.clone()))
+            .unwrap_or_default()
 }
 
-/// Grants or revokes permission to `spender` to transfer the caller's tokens, according to `approved`.
+/// Returns all token types that the account owns, with their balances.
+pub fn user_balances(
+    storage: &dyn Storage,
+    account: &Addr,
+    page: Option<u32>,
+    page_size: Option<u32>,
+) -> StdResult<UserBalancesResponse> {
+    let balances = BALANCES.add_suffix(account.as_bytes());
+    let page_size = page_size.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
+    let skip = page.unwrap_or(0) as usize * page_size as usize;
+
+    Ok(UserBalancesResponse {
+        balances: balances
+            .iter(storage)?
+            .skip(skip)
+            .take(page_size as usize)
+            .map(|item| item.map(|(id, balance)| LbTokenBalance { id, balance }))
+            .collect::<StdResult<_>>()?,
+        total: balances.get_len(storage)?,
+    })
+}
+
+/// Returns the address if the viewing key belongs to it.
+pub fn authenticate(deps: Deps, account: &str, key: &str) -> Result<Addr> {
+    let account = deps.api.addr_validate(account)?;
+    ViewingKey::check(deps.storage, account.as_str(), key).map_err(|_| Error::Unauthorized)?;
+    Ok(account)
+}
+
+/// Answers a question of the account that signed the permit.
+pub fn query_with_permit(
+    deps: Deps,
+    env: &Env,
+    permit: Permit,
+    query: QueryWithPermit,
+) -> Result<Binary> {
+    let account = validate(
+        deps,
+        PREFIX_REVOKED_PERMITS,
+        &permit,
+        env.contract.address.to_string(),
+        None,
+    )?;
+    let account = Addr::unchecked(account);
+
+    let needed = match &query {
+        QueryWithPermit::IsApprovedForAll { .. } => TokenPermissions::Allowance,
+        QueryWithPermit::BalanceOf { .. }
+        | QueryWithPermit::BalanceOfBatch { .. }
+        | QueryWithPermit::UserBalances { .. } => TokenPermissions::Balance,
+    };
+    if !permit.check_permission(&needed) && !permit.check_permission(&TokenPermissions::Owner) {
+        return Err(Error::PermissionMissing);
+    }
+
+    let answer = match query {
+        QueryWithPermit::BalanceOf { id } => private(&balance_of(deps.storage, &account, id)),
+        QueryWithPermit::BalanceOfBatch { ids } => {
+            private(&balance_of_batch(deps.storage, &account, &ids))
+        }
+        QueryWithPermit::UserBalances { page, page_size } => {
+            private(&user_balances(deps.storage, &account, page, page_size)?)
+        }
+        QueryWithPermit::IsApprovedForAll { spender } => {
+            let spender = deps.api.addr_validate(&spender)?;
+            private(&is_approved_for_all(deps.storage, &account, &spender))
+        }
+    }?;
+
+    Ok(answer)
+}
+
+// ---- messages ----
+
+/// Grants or revokes permission to `spender` to transfer or burn the caller's tokens, according to `approved`.
 pub fn approve_for_all(
     deps: DepsMut,
-    _env: Env,
     info: MessageInfo,
     spender: String,
     approved: bool,
 ) -> Result<Response> {
-    _approve_for_all(deps, info.sender.to_string(), spender, approved)
+    let owner = info.sender;
+    let spender = deps.api.addr_validate(&spender)?;
+
+    if owner == spender {
+        return Err(Error::SelfApproval(owner));
+    }
+
+    let key = (owner.clone(), spender.clone());
+    if approved {
+        SPENDER_APPROVALS.insert(deps.storage, &key, &true)?;
+    } else if SPENDER_APPROVALS.contains(deps.storage, &key) {
+        SPENDER_APPROVALS.remove(deps.storage, &key)?;
+    }
+
+    Ok(Response::new().add_event(Event::approval_for_all(&owner, &spender, approved)))
 }
 
 /// Batch transfers `amounts` of `ids` from `from` to `to`.
-pub fn batch_transfer_from(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    from: String,
-    to: String,
-    ids: Vec<u32>,
-    amounts: Vec<Uint256>,
-) -> Result<Response> {
-    check_approval(deps.as_ref(), from.clone(), info.sender.to_string())?;
+///
+/// The caller has checked that the sender is approved and that the recipient is not the pair.
+pub fn batch_transfer(
+    storage: &mut dyn Storage,
+    from: &Addr,
+    to: &Addr,
+    ids: &[u32],
+    amounts: &[Uint256],
+) -> Result<()> {
+    check_length(ids, amounts)?;
 
-    let from = deps.api.addr_validate(&from)?;
-    let to = deps.api.addr_validate(&to)?;
+    for (id, amount) in ids.iter().zip(amounts) {
+        if !take(storage, from, *id, *amount)? {
+            return Err(Error::TransferExceedsBalance {
+                from: from.clone(),
+                id: *id,
+                amount: *amount,
+            });
+        }
+        give(storage, to, *id, *amount)?;
+    }
 
-    _batch_transfer_from(deps, env, info, from, to, ids, amounts)
+    Ok(())
 }
 
-/// Returns true if `spender` is approved to transfer `owner`'s tokens or if `spender` is the `owner`.
-pub(crate) fn _is_approved_for_all(deps: Deps, owner: &String, spender: &String) -> bool {
-    owner == spender
-        || SPENDER_APPROVALS
-            .add_suffix(owner.as_bytes())
-            .get(deps.storage, spender)
-            .unwrap_or_default()
+/// Sets the first random numbers for `create_viewing_key`.
+pub fn set_viewing_key_seed(storage: &mut dyn Storage, seed: &[u8]) {
+    ViewingKey::set_seed(storage, seed);
+}
+
+/// Creates a new viewing key for the sender, and returns it.
+pub fn create_viewing_key(
+    deps: DepsMut,
+    env: &Env,
+    info: &MessageInfo,
+    entropy: String,
+) -> Result<Response> {
+    let key = ViewingKey::create(
+        deps.storage,
+        info,
+        env,
+        info.sender.as_str(),
+        entropy.as_bytes(),
+    );
+
+    Ok(Response::new().set_data(to_binary(&ExecuteAnswer::CreateViewingKey { key })?))
+}
+
+/// Uses a viewing key that the sender chose.
+pub fn set_viewing_key(deps: DepsMut, info: &MessageInfo, key: &str) -> Response {
+    ViewingKey::set(deps.storage, info.sender.as_str(), key);
+    Response::new()
+}
+
+/// Makes a permit of the sender useless from now on.
+pub fn revoke_permit(deps: DepsMut, info: &MessageInfo, permit_name: &str) -> Response {
+    RevokedPermits::revoke_permit(
+        deps.storage,
+        PREFIX_REVOKED_PERMITS,
+        info.sender.as_str(),
+        permit_name,
+    );
+    Response::new()
+}
+
+// ---- for the pair ----
+
+/// Check if the spender is approved for all.
+pub fn check_approval(storage: &dyn Storage, from: &Addr, spender: &Addr) -> Result<()> {
+    if !is_approved_for_all(storage, from, spender) {
+        return Err(Error::SpenderNotApproved {
+            from: from.clone(),
+            spender: spender.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Check if there is one amount for each id, and at least one.
+pub fn check_length(ids: &[u32], amounts: &[Uint256]) -> Result<()> {
+    if ids.is_empty() || ids.len() != amounts.len() {
+        return Err(Error::InvalidLength);
+    }
+    Ok(())
 }
 
 /// Mint `amount` of `id` to `account`.
-/// The `account` must not be the zero address.
-/// The event should be emitted by the contract that inherits this contract.
-pub(crate) fn _mint(deps: &mut DepsMut, account: Addr, id: u32, amount: Uint256) -> Result<()> {
-    // TODO: Is there really no way to update the values in-place? I have to get, mutate, insert.
+/// The event should be emitted by the caller.
+pub fn mint(storage: &mut dyn Storage, account: &Addr, id: u32, amount: Uint256) -> Result<()> {
+    let supply = total_supply(storage, id)
+        .checked_add(amount)
+        .map_err(StdError::from)?;
+    TOTAL_SUPPLIES.insert(storage, &id, &supply)?;
 
-    let mut bin_total_supply = TOTAL_SUPPLIES.get(deps.storage, &id).unwrap_or_default();
-
-    bin_total_supply += amount;
-
-    TOTAL_SUPPLIES.insert(deps.storage, &id, &bin_total_supply)?;
-
-    // TODO: potentially
-    TOTAL_SUPPLY.update(deps.storage, |mut total_supply| -> StdResult<_> {
-        total_supply += amount;
-        Ok(total_supply)
-    })?;
-
-    let mut balance = BALANCES
-        .add_suffix(account.as_bytes())
-        .get(deps.storage, &id)
-        .unwrap_or_default();
-
-    balance += amount;
-
-    BALANCES
-        .add_suffix(account.as_bytes())
-        .insert(deps.storage, &id, &balance)?;
-
-    Ok(())
-
-    // Original:
-    //
-    // _totalSupplies[id] += amount;
-    //
-    // TODO: why is this part unchecked? what's that do?
-    // unchecked {
-    //     _balances[account][id] += amount;
-    // }
+    give(storage, account, id, amount)
 }
 
 /// Burn `amount` of `id` from `account`.
-/// The `account` must not be the zero address.
-/// The event should be emitted by the contract that inherits this contract.
-pub(crate) fn _burn(deps: &mut DepsMut, account: Addr, id: u32, amount: Uint256) -> Result<()> {
-    let account_balances = BALANCES.add_suffix(account.as_bytes());
-
-    let balance = account_balances.get(deps.storage, &id).unwrap_or_default();
-
-    if balance < amount {
+/// The event should be emitted by the caller.
+pub fn burn(storage: &mut dyn Storage, account: &Addr, id: u32, amount: Uint256) -> Result<()> {
+    if !take(storage, account, id, amount)? {
         return Err(Error::BurnExceedsBalance {
-            account,
+            account: account.clone(),
             id,
             amount,
         });
     }
 
-    let mut bin_total_supply = TOTAL_SUPPLIES
-        .get(deps.storage, &id)
-        .expect("attempting to burn when total supply is zero");
-
-    bin_total_supply -= amount;
-
-    TOTAL_SUPPLIES.insert(deps.storage, &id, &bin_total_supply)?;
-
-    account_balances.insert(deps.storage, &id, &(balance - amount))?;
-
-    // TODO: potentially
-    TOTAL_SUPPLY.update(deps.storage, |mut total_supply| -> StdResult<_> {
-        total_supply -= amount;
-        Ok(total_supply)
-    })?;
+    let supply = total_supply(storage, id)
+        .checked_sub(amount)
+        .map_err(StdError::from)?;
+    if supply.is_zero() {
+        TOTAL_SUPPLIES.remove(storage, &id)?;
+    } else {
+        TOTAL_SUPPLIES.insert(storage, &id, &supply)?;
+    }
 
     Ok(())
-
-    // Original:
-    //
-    // uint256 balance = accountBalances[id];
-    // if (balance < amount) revert LBToken__BurnExceedsBalance(account, id, amount);
-    //
-    // unchecked {
-    //     _totalSupplies[id] -= amount;
-    //     accountBalances[id] = balance - amount;
-    // }
 }
 
-pub(crate) fn _batch_transfer_from(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    from: Addr,
-    to: Addr,
-    ids: Vec<u32>,
-    amounts: Vec<Uint256>,
-) -> Result<Response> {
-    check_length(ids.len(), amounts.len())?;
-    not_address_zero_or_this(env, to.to_string())?;
+/// Adds to a balance.
+fn give(storage: &mut dyn Storage, account: &Addr, id: u32, amount: Uint256) -> Result<()> {
+    if amount.is_zero() {
+        return Ok(());
+    }
 
-    let from_balances = BALANCES.add_suffix(from.as_bytes());
-    let to_balances = BALANCES.add_suffix(to.as_bytes());
+    let balances = BALANCES.add_suffix(account.as_bytes());
+    // no overflow: the total supply fits, and no balance is higher than that
+    let balance = balances
+        .get(storage, &id)
+        .unwrap_or_default()
+        .checked_add(amount)
+        .map_err(StdError::from)?;
+    balances.insert(storage, &id, &balance)?;
 
-    for i in 0..ids.len() {
-        let id = ids[i];
-        let amount = amounts[i];
+    Ok(())
+}
 
-        let from_balance = from_balances.get(deps.storage, &id).unwrap_or_default();
-        if from_balance < amount {
-            return Err(Error::TransferExceedsBalance { from, id, amount });
+/// Takes from a balance. Returns false if it is too low.
+fn take(storage: &mut dyn Storage, account: &Addr, id: u32, amount: Uint256) -> Result<bool> {
+    let balances = BALANCES.add_suffix(account.as_bytes());
+    let balance = balances.get(storage, &id).unwrap_or_default();
+
+    if balance < amount {
+        return Ok(false);
+    }
+    if balance == amount {
+        if !balance.is_zero() {
+            balances.remove(storage, &id)?;
         }
-
-        from_balances.insert(deps.storage, &id, &(from_balance - amount))?;
-
-        let to_balance = to_balances.get(deps.storage, &id).unwrap_or_default();
-        to_balances.insert(deps.storage, &id, &(to_balance + amount))?;
-    }
-
-    let event = Event::transfer_batch(info.sender, from.to_string(), to.to_string(), ids, amounts);
-
-    Ok(Response::new().add_event(event))
-
-    // Original:
-    //
-    // mapping(uint256 => uint256) storage fromBalances = _balances[from];
-    // mapping(uint256 => uint256) storage toBalances = _balances[to];
-    //
-    // for (uint256 i; i < ids.length;) {
-    //     uint256 id = ids[i];
-    //     uint256 amount = amounts[i];
-    //
-    //     uint256 fromBalance = fromBalances[id];
-    //     if (fromBalance < amount) revert LBToken__TransferExceedsBalance(from, id, amount);
-    //
-    //     unchecked {
-    //         fromBalances[id] = fromBalance - amount;
-    //         toBalances[id] += amount;
-    //
-    //         ++i;
-    //     }
-    // }
-    //
-    // emit TransferBatch(msg.sender, from, to, ids, amounts);
-}
-
-pub(crate) fn _approve_for_all(
-    deps: DepsMut,
-    owner: String,
-    spender: String,
-    approved: bool,
-) -> Result<Response> {
-    if owner == spender {
-        return Err(Error::SelfApproval(owner));
-    }
-
-    SPENDER_APPROVALS
-        .add_suffix(owner.as_bytes())
-        .insert(deps.storage, &spender, &approved)?;
-
-    let event = Event::approval_for_all(owner, spender, approved);
-
-    Ok(Response::new().add_event(event))
-}
-
-pub(crate) fn _not_address_zero_or_this(env: Env, account: String) -> Result<()> {
-    if account == "" || account == env.contract.address.to_string() {
-        Err(Error::AddressThisOrZero)
     } else {
-        Ok(())
+        balances.insert(storage, &id, &(balance - amount))?;
     }
-}
-
-pub(crate) fn _check_length(length_a: usize, length_b: usize) -> Result<()> {
-    if length_a != length_b {
-        Err(Error::InvalidLength)
-    } else {
-        Ok(())
-    }
-}
-
-// TODO: test if this works
-pub(crate) fn _get_all_user_bins(deps: Deps, account: String) -> StdResult<Vec<u32>> {
-    let user_balances = BALANCES.add_suffix(account.as_bytes());
-
-    // won't be sorted
-    let keys: StdResult<Vec<u32>> = user_balances.iter_keys(deps.storage)?.collect();
-
-    keys.and_then(|mut vec| {
-        vec.sort_unstable();
-        Ok(vec)
-    })
+    Ok(true)
 }

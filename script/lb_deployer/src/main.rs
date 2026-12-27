@@ -17,7 +17,7 @@ use color_eyre::{owo_colors::OwoColorize, Result};
 use cosmwasm_std::{to_binary, Addr, Binary, ContractInfo, Uint128, Uint64};
 use ethnum::U256;
 use liquidity_book::{
-    core::{RawContract, TokenType},
+    core::TokenType,
     interfaces::{
         lb_factory, lb_pair, lb_quoter,
         lb_router::{self, AddLiquidityResponse, CreateLbPairResponse},
@@ -31,7 +31,6 @@ use secretrs::{
     utils::EnigmaUtils,
 };
 use serde::{Deserialize, Serialize};
-use shade_protocol::Contract;
 use tonic::transport::Certificate;
 use tonic::transport::ClientTlsConfig;
 
@@ -84,65 +83,34 @@ async fn main() -> Result<()> {
     let wallet_address = secretrs.wallet.addr();
 
     // Store Code
-    let admin = Path::new("./script/lb_deployer/code/admin.wasm.gz");
-    let query_auth = Path::new("./script/lb_deployer/code/query_auth.wasm.gz");
     let query_router = Path::new("./script/lb_deployer/code/query_router.wasm");
     let snip20 = Path::new("./script/lb_deployer/code/snip20.wasm.gz");
     let snip25 = Path::new("./script/lb_deployer/code/snip25-amber.wasm.gz");
     let lb_factory = Path::new("./code/lb_factory.wasm.gz");
     let lb_pair = Path::new("./code/lb_pair.wasm.gz");
-    let lb_token = Path::new("./code/lb_token.wasm.gz");
     let lb_router = Path::new("./code/lb_router.wasm.gz");
     let lb_quoter = Path::new("./code/lb_quoter.wasm.gz");
 
-    let admin_code_id = store_code(admin, 1_000_000).await?;
-    let query_auth_code_id = store_code(query_auth, 1_400_000).await?;
     let query_router_code_id = store_code(query_router, 1_700_000).await?;
     let snip20_code_id = store_code(snip20, 1_200_000).await?;
     let snip25_code_id = store_code(snip25, 2_900_000).await?;
     let lb_factory_code_id = store_code(lb_factory, 2_200_000).await?;
     let lb_pair_code_id = store_code(lb_pair, 3_600_000).await?;
-    let lb_token_code_id = store_code(lb_token, 2_600_000).await?;
     let lb_router_code_id = store_code(lb_router, 2_400_000).await?;
     let lb_quoter_code_id = store_code(lb_quoter, 2_000_000).await?;
 
     info!("Gas used to store codes: {}", check_gas());
 
     // TODO: hash the code directly
-    let admin_code_hash = code_hash_by_code_id(admin_code_id).await?;
-    let query_auth_code_hash = code_hash_by_code_id(query_auth_code_id).await?;
     let query_router_code_hash = code_hash_by_code_id(query_router_code_id).await?;
     let snip20_code_hash = code_hash_by_code_id(snip20_code_id).await?;
     let snip25_code_hash = code_hash_by_code_id(snip25_code_id).await?;
     let lb_factory_code_hash = code_hash_by_code_id(lb_factory_code_id).await?;
     let lb_pair_code_hash = code_hash_by_code_id(lb_pair_code_id).await?;
-    let lb_token_code_hash = code_hash_by_code_id(lb_token_code_id).await?;
     let lb_router_code_hash = code_hash_by_code_id(lb_router_code_id).await?;
     let lb_quoter_code_hash = code_hash_by_code_id(lb_quoter_code_id).await?;
 
     // Instantiate
-
-    info!("Instantiating admin...",);
-    let admin_init_msg = shade_protocol::contract_interfaces::admin::InstantiateMsg {
-        super_admin: Some(wallet_address.to_string()),
-    };
-    let admin = instantiate(admin_code_id, &admin_code_hash, &admin_init_msg, 100_000).await?;
-
-    info!("Instantiating query_auth...",);
-    let query_auth_init_msg = shade_protocol::contract_interfaces::query_auth::InstantiateMsg {
-        admin_auth: Contract {
-            address: Addr::unchecked(admin.address.clone()),
-            code_hash: admin.code_hash.clone(),
-        },
-        prng_seed: Binary([1u8; 32].to_vec()),
-    };
-    let query_auth = instantiate(
-        query_auth_code_id,
-        &query_auth_code_hash,
-        &query_auth_init_msg,
-        100_000,
-    )
-    .await?;
 
     #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
     pub struct EmptyInstantiateMsg {}
@@ -159,17 +127,8 @@ async fn main() -> Result<()> {
 
     info!("Instantiating lb_factory...",);
     let lb_factory_init_msg = lb_factory::InstantiateMsg {
-        // TODO is it meant to be admin_auth or admin?
-        admin_auth: RawContract {
-            address: admin.address.to_string(),
-            code_hash: admin.code_hash.to_string(),
-        },
-        query_auth: RawContract {
-            address: query_auth.address.to_string(),
-            code_hash: query_auth.code_hash.to_string(),
-        },
-        owner: Some(wallet_address.clone()),
-        fee_recipient: wallet_address.clone(),
+        owner: Some(wallet_address.to_string()),
+        fee_recipient: wallet_address.to_string(),
     };
     let lb_factory = instantiate(
         lb_factory_code_id,
@@ -193,14 +152,8 @@ async fn main() -> Result<()> {
 
     info!("Instantiating lb_quoter...",);
     let lb_quoter_init_msg = lb_quoter::InstantiateMsg {
-        factory_v2_2: Some(RawContract {
-            address: lb_factory.address.clone().to_string(),
-            code_hash: lb_factory.code_hash.clone(),
-        }),
-        router_v2_2: Some(RawContract {
-            address: lb_router.address.clone().to_string(),
-            code_hash: lb_router.code_hash.clone(),
-        }),
+        factory_v2_2: lb_factory.clone().into(),
+        router_v2_2: lb_router.clone().into(),
     };
     let lb_quoter = instantiate(
         lb_quoter_code_id,
@@ -389,18 +342,8 @@ async fn main() -> Result<()> {
             code_hash: lb_pair_code_hash.to_string(),
         },
     };
-    let set_lb_token_implementation_msg = &lb_factory::ExecuteMsg::SetLbTokenImplementation {
-        implementation: lb_factory::Implementation {
-            id: lb_token_code_id,
-            code_hash: lb_token_code_hash.to_string(),
-        },
-    };
-
     info!("Setting lb_pair implementation...",);
     execute(address, code_hash, set_lb_pair_implementation_msg, 100_000).await?;
-
-    info!("Setting lb_token implementation...",);
-    execute(address, code_hash, set_lb_token_implementation_msg, 100_000).await?;
 
     // TODO: determine sensible values
     let set_pair_preset_msg = &lb_factory::ExecuteMsg::SetPreset {
@@ -489,8 +432,7 @@ async fn main() -> Result<()> {
     info!("Adding stkd-SCRT as a quote asset...",);
     execute(address, code_hash, add_quote_asset_msg, 100_000).await?;
 
-    // Use the router to create a pair
-    // this ensures the viewing key is always the same
+    // Use the router to create a pair. It registers itself with both tokens as well.
 
     let router_address = lb_router.address.as_str();
     let router_code_hash = lb_router_code_hash.as_str();
@@ -506,8 +448,6 @@ async fn main() -> Result<()> {
         },
         active_id: 8_388_608,
         bin_step: 100,
-        // viewing_key: "lb_rocks".to_string(),
-        // entropy: "lb_rocks".to_string(),
     };
 
     info!("Creating an Lb Pair...",);
@@ -540,10 +480,16 @@ async fn main() -> Result<()> {
         padding: None,
     };
 
+    let [token_x, token_y] = [&created_lb_pair.token_x, &created_lb_pair.token_y].map(|token| {
+        token
+            .into_contract_info()
+            .expect("pairs only have SNIP-20 tokens")
+    });
+
     info!("Increasing token_x allowance...",);
     let response = execute(
-        created_lb_pair.token_x.address().as_str(),
-        created_lb_pair.token_x.code_hash().as_str(),
+        token_x.address.as_str(),
+        token_x.code_hash.as_str(),
         increase_allowance_msg,
         100_000,
     )
@@ -551,8 +497,8 @@ async fn main() -> Result<()> {
 
     info!("Increasing token_y allowance...",);
     let response = execute(
-        created_lb_pair.token_y.address().as_str(),
-        created_lb_pair.token_y.code_hash().as_str(),
+        token_y.address.as_str(),
+        token_y.code_hash.as_str(),
         increase_allowance_msg,
         100_000,
     )
@@ -639,22 +585,7 @@ async fn main() -> Result<()> {
         address: created_lb_pair.contract.address,
         code_hash: created_lb_pair.contract.code_hash,
     };
-    let lb_token = ContractInfo {
-        address: Addr::unchecked(""),
-        code_hash: lb_token_code_hash.to_string(),
-    };
-
     let deployment = DeployedContracts {
-        admin_auth: DeployedContractInfo {
-            address: admin.address,
-            code_hash: admin.code_hash,
-            code_id: admin_code_id,
-        },
-        query_auth: DeployedContractInfo {
-            address: query_auth.address,
-            code_hash: query_auth.code_hash,
-            code_id: query_auth_code_id,
-        },
         snip20: DeployedContractInfo {
             address: snip20.address,
             code_hash: snip20.code_hash,
@@ -674,11 +605,6 @@ async fn main() -> Result<()> {
             address: lb_pair.address,
             code_hash: lb_pair.code_hash,
             code_id: lb_pair_code_id,
-        },
-        lb_token: DeployedContractInfo {
-            address: lb_token.address,
-            code_hash: lb_token.code_hash,
-            code_id: lb_token_code_id,
         },
         lb_router: DeployedContractInfo {
             address: lb_router.address,
@@ -770,13 +696,10 @@ impl Default for DeployedContractInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeployedContracts {
-    pub admin_auth: DeployedContractInfo,
-    pub query_auth: DeployedContractInfo,
     pub snip20: DeployedContractInfo,
     pub snip25: DeployedContractInfo,
     pub lb_factory: DeployedContractInfo,
     pub lb_pair: DeployedContractInfo,
-    pub lb_token: DeployedContractInfo,
     pub lb_router: DeployedContractInfo,
     pub lb_quoter: DeployedContractInfo,
 }
@@ -784,13 +707,10 @@ pub struct DeployedContracts {
 impl DeployedContracts {
     pub fn new() -> Self {
         DeployedContracts {
-            admin_auth: DeployedContractInfo::default(),
-            query_auth: DeployedContractInfo::default(),
             snip20: DeployedContractInfo::default(),
             snip25: DeployedContractInfo::default(),
             lb_factory: DeployedContractInfo::default(),
             lb_pair: DeployedContractInfo::default(),
-            lb_token: DeployedContractInfo::default(),
             lb_router: DeployedContractInfo::default(),
             lb_quoter: DeployedContractInfo::default(),
         }

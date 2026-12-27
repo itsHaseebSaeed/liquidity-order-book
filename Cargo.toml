@@ -6,11 +6,9 @@ members = [
   "contracts/lb_pair",
   "contracts/lb_quoter",
   "contracts/lb_router",
-  "contracts/lb_token",
   "script/lb_deployer",
   "script/lb_schema",
   "script/lb_secretcli",
-  # TODO: update the tests to reflect recent changes
   "tests",
 ]
 default-members = [
@@ -18,7 +16,6 @@ default-members = [
   "contracts/lb_pair",
   "contracts/lb_quoter",
   "contracts/lb_router",
-  "contracts/lb_token",
 ]
 resolver = "2"
 
@@ -76,7 +73,7 @@ package = "secret-cosmwasm-storage"
 [workspace.dependencies.secret-toolkit]
 version = "0.10.2"
 default-features = false
-features = ["snip20", "storage", "viewing-key", "permit"]
+features = ["crypto", "permit", "snip20", "storage", "viewing-key"]
 # git = "https://github.com/scrtlabs/secret-toolkit"
 # tag = "v0.10.0"
 

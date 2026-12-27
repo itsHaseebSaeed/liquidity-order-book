@@ -3,12 +3,8 @@ mod example_data;
 use cosmwasm_std::{Addr, ContractInfo, Uint128, Uint256, Uint64};
 use example_data::{ExampleData, VariousAddr, ACTIVE_ID, BIN_STEP};
 use liquidity_book::{
-    core::{RawContract, TokenType},
-    interfaces::{
-        lb_factory,
-        lb_pair::{self, FactoryResponse},
-        lb_router::{self, *},
-    },
+    core::TokenType,
+    interfaces::lb_router::{self, *},
 };
 use std::{
     env,
@@ -58,8 +54,6 @@ macro_rules! print_query_messages_with_responses {
       };
   }
 
-// TODO: finish this
-
 pub fn main() -> io::Result<()> {
     let package_name = "lb_router";
 
@@ -103,18 +97,46 @@ pub fn main() -> io::Result<()> {
         deadline: Uint64::new(1739317404),
     };
 
+    let swap_tokens_for_exact_tokens = ExecuteMsg::SwapTokensForExactTokens {
+        amount_out: Uint128::new(950_000),
+        amount_in_max: Uint128::new(1_000_000),
+        path: lb_router::Path::example(),
+        to: Addr::sender().to_string(),
+        deadline: Uint64::new(1739317404),
+    };
+
+    let remove_liquidity = ExecuteMsg::RemoveLiquidity {
+        token_x: ContractInfo::example(),
+        token_y: ContractInfo::example(),
+        bin_step: BIN_STEP,
+        amount_x_min: Uint128::new(950_000),
+        amount_y_min: Uint128::new(950_000),
+        ids: vec![ACTIVE_ID],
+        amounts: vec![Uint256::from(1_000_000u128)],
+        to: Addr::sender().to_string(),
+        deadline: Uint64::new(1739317404),
+    };
+
+    let register = ExecuteMsg::Register {
+        address: Addr::contract().to_string(),
+        code_hash: "0123456789ABCDEF".to_string(),
+    };
+
     writeln!(file, "## Execute Messages\n")?;
     print_execute_messages!(
         file,
         create_lb_pair,
         add_liquidity,
-        swap_exact_tokens_for_tokens
+        swap_exact_tokens_for_tokens,
+        swap_tokens_for_exact_tokens,
+        remove_liquidity,
+        register
     );
 
     // -- Query Messages with Responses
 
     let get_factory = QueryMsg::GetFactory {};
-    let get_factory_response = FactoryResponse {
+    let get_factory_response = GetFactoryResponse {
         factory: Addr::contract(),
     };
 

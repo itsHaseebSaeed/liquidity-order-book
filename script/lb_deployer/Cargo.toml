@@ -28,5 +28,3 @@ cosmwasm-std = { workspace = true }
 liquidity-book = { workspace = true }
 secret-toolkit-snip20 = "0.10.2"
 ethnum = { workspace = true }
-
-shade-protocol = { workspace = true, features = ["query_auth"] }

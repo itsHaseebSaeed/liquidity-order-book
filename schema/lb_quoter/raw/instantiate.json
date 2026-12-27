@@ -2,26 +2,16 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "InstantiateMsg",
   "type": "object",
+  "required": [
+    "factory_v2_2",
+    "router_v2_2"
+  ],
   "properties": {
     "factory_v2_2": {
-      "anyOf": [
-        {
-          "$ref": "#/definitions/RawContract"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/definitions/RawContract"
     },
     "router_v2_2": {
-      "anyOf": [
-        {
-          "$ref": "#/definitions/RawContract"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/definitions/RawContract"
     }
   },
   "additionalProperties": false,

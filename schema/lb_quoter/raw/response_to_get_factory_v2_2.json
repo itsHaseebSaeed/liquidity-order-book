@@ -2,16 +2,12 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "FactoryV2_2Response",
   "type": "object",
+  "required": [
+    "factory_v2_2"
+  ],
   "properties": {
     "factory_v2_2": {
-      "anyOf": [
-        {
-          "$ref": "#/definitions/ContractInfo"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/definitions/ContractInfo"
     }
   },
   "additionalProperties": false,

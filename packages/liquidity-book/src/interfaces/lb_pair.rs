@@ -1,8 +1,5 @@
-use super::lb_factory::{Implementation, StaticFeeParameters};
-use crate::core::{
-    callback::{ExecuteCallback, InstantiateCallback, Query},
-    RawContract, TokenType,
-};
+use super::lb_factory::StaticFeeParameters;
+use crate::core::TokenType;
 use crate::libraries::{hooks::HooksParameters, Bytes32, LiquidityConfigurations};
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use cosmwasm_schema::{cw_serde, QueryResponses};
@@ -27,20 +24,10 @@ use crate::libraries::{
 use std::str::Utf8Error;
 use std::string::FromUtf8Error;
 
-// TODO: reorder these to match the original
-
 #[derive(thiserror::Error, Debug)]
 pub enum LbPairError {
-    #[error("Zero borrow amount!")]
-    ZeroBorrowAmount,
-    #[error("Address is zero!")]
-    AddressZero,
     #[error("Empty liquidity configurations!")]
     EmptyMarketConfigs,
-    #[error("Flash loan callback failed!")]
-    FlashLoanCallbackFailed,
-    #[error("Flash loan insufficient amount!")]
-    FlashLoanInsufficientAmount,
     #[error("Insufficient amount in!")]
     InsufficientAmountIn,
     #[error("Insufficient amount out!")]
@@ -55,8 +42,8 @@ pub enum LbPairError {
     OnlyProtocolFeeRecipient,
     #[error("Not enough liquidity!")]
     OutOfLiquidity,
-    #[error("Token not supported!")]
-    TokenNotSupported(),
+    #[error("Only SNIP-20 tokens are supported!")]
+    TokenNotSupported,
     #[error("Zero amount for bin {id}!")]
     ZeroAmount { id: u32 },
     #[error(
@@ -78,16 +65,20 @@ pub enum LbPairError {
     //
     #[error("{0}!")]
     Generic(String),
-    #[error("Value greater than u24!")]
-    U24Overflow,
     #[error("Transaction is blocked by contract status!")]
-    TransactionBlock(),
-    #[error("Receiver callback \"msg\" parameter cannot be empty!")]
-    ReceiverMsgEmpty,
+    TransactionBlock,
     #[error("Unknown reply id: {id}!")]
     UnknownReplyId { id: u64 },
-    #[error("Reply data is missing!")]
-    ReplyDataMissing,
+    #[error("Only the owner of the Factory can do that!")]
+    OnlyFactoryOwner,
+    #[error("The LB pair cannot be the recipient!")]
+    InvalidRecipient,
+    #[error("The LB pair is waiting for its hooks contract!")]
+    Locked,
+    #[error("Native coins are not accepted!")]
+    NativeCoins,
+    #[error("The block has no random number!")]
+    MissingRandomness,
 
     // Error Wrappings from Dependencies
     #[error(transparent)]
@@ -96,7 +87,7 @@ pub enum LbPairError {
     ConversionOverflowError(#[from] cosmwasm_std::ConversionOverflowError),
 
     #[error(transparent)]
-    LbTokenError(#[from] super::lb_token2::LbTokenError),
+    LbTokenError(#[from] super::lb_token::LbTokenError),
     #[error(transparent)]
     LbErr(#[from] crate::libraries::Error),
     #[error(transparent)]
@@ -130,19 +121,10 @@ pub struct LbPair {
     pub contract: ContractInfo,
 }
 
-#[cw_serde]
-pub struct Snip20ReceiveMsg {
-    pub sender: String,
-    pub from: String,
-    pub amount: Uint128,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub memo: Option<String>,
-    pub msg: Option<Binary>,
-}
-
-// TODO: Decide which attributes to make private.
-// NOTE: All Bytes32 values are represented as Base64 strings. Should we use hex instead?
-// TODO: We are doing a lot of unwrapping here. Is that ok?
+/// Everybody can read what happens to the bins, as they can with the queries of the pair. The
+/// addresses of users are encrypted: only the sender of the transaction can read them.
+///
+/// All `Bytes32` values are represented as Base64 strings.
 pub trait LbPairEventExt {
     fn deposited_to_bins(sender: &Addr, to: &Addr, ids: &[u32], amounts: &[Bytes32]) -> Event {
         let amounts: Vec<String> = amounts
@@ -151,8 +133,8 @@ pub trait LbPairEventExt {
             .collect();
 
         Event::new("deposited_to_bins")
-            .add_attribute_plaintext("sender", sender)
-            .add_attribute_plaintext("to", to)
+            .add_attribute("sender", sender)
+            .add_attribute("to", to)
             .add_attribute_plaintext("ids", serde_json_wasm::to_string(&ids).unwrap())
             .add_attribute_plaintext("amounts", serde_json_wasm::to_string(&amounts).unwrap())
     }
@@ -164,8 +146,8 @@ pub trait LbPairEventExt {
             .collect();
 
         Event::new("withdrawn_from_bins")
-            .add_attribute_plaintext("sender", sender)
-            .add_attribute_plaintext("to", to)
+            .add_attribute("sender", sender)
+            .add_attribute("to", to)
             .add_attribute_plaintext("ids", serde_json_wasm::to_string(&ids).unwrap())
             .add_attribute_plaintext("amounts", serde_json_wasm::to_string(&amounts).unwrap())
     }
@@ -177,7 +159,7 @@ pub trait LbPairEventExt {
         protocol_fees: &Bytes32,
     ) -> Event {
         Event::new("composition_fees")
-            .add_attribute_plaintext("sender", sender)
+            .add_attribute("sender", sender)
             .add_attribute_plaintext("id", id.to_string())
             .add_attribute_plaintext("total_fees", BASE64_STANDARD.encode(total_fees))
             .add_attribute_plaintext("protocol_fees", BASE64_STANDARD.encode(protocol_fees))
@@ -190,8 +172,8 @@ pub trait LbPairEventExt {
     }
 
     fn swap(
-        sender: &str,
-        to: &str,
+        sender: &Addr,
+        to: &Addr,
         id: u32,
         amounts_in: Bytes32,
         amounts_out: Bytes32,
@@ -200,8 +182,8 @@ pub trait LbPairEventExt {
         protocol_fees: Bytes32,
     ) -> Event {
         Event::new("swap")
-            .add_attribute_plaintext("sender", sender)
-            .add_attribute_plaintext("to", to)
+            .add_attribute("sender", sender)
+            .add_attribute("to", to)
             .add_attribute_plaintext("id", id.to_string())
             .add_attribute_plaintext("amounts_in", BASE64_STANDARD.encode(amounts_in))
             .add_attribute_plaintext("amounts_out", BASE64_STANDARD.encode(amounts_out))
@@ -243,23 +225,6 @@ pub trait LbPairEventExt {
             )
     }
 
-    fn flash_loan(
-        sender: &Addr,
-        receiver: &Addr,
-        active_id: u32,
-        amounts: &Bytes32,
-        total_fees: &Bytes32,
-        protocol_fees: &Bytes32,
-    ) -> Event {
-        Event::new("flash_loan")
-            .add_attribute_plaintext("sender", sender)
-            .add_attribute_plaintext("receiver", receiver)
-            .add_attribute_plaintext("active_id", active_id.to_string())
-            .add_attribute_plaintext("amounts", BASE64_STANDARD.encode(amounts))
-            .add_attribute_plaintext("total_fees", BASE64_STANDARD.encode(total_fees))
-            .add_attribute_plaintext("protocol_fees", BASE64_STANDARD.encode(protocol_fees))
-    }
-
     fn oracle_length_increased(sender: &Addr, oracle_length: u16) -> Event {
         Event::new("oracle_length_increased")
             .add_attribute_plaintext("sender", sender)
@@ -284,29 +249,13 @@ pub struct InstantiateMsg {
     pub bin_step: u16,
     pub pair_parameters: StaticFeeParameters,
     pub active_id: u32,
-    pub lb_token_implementation: Implementation,
-    pub viewing_key: String,
-    pub entropy: String,
-    // TODO: Decide about getting rid of these.
-    pub admin_auth: RawContract,
-    pub query_auth: RawContract,
 }
-
-// impl InstantiateCallback for InstantiateMsg {
-//     const BLOCK_SIZE: usize = 256;
-// }
 
 #[cw_serde]
 pub enum ExecuteMsg {
     Swap {
         swap_for_y: bool,
         to: String,
-    },
-    // TODO: figure out proper types here
-    FlashLoan {
-        receiver: ContractInfo,
-        amounts: Bytes32,
-        data: Option<Binary>,
     },
     Mint {
         to: String,
@@ -337,64 +286,54 @@ pub enum ExecuteMsg {
         on_hooks_set_data: Option<Binary>,
     },
     ForceDecay {},
+
+    // lb-token
     BatchTransferFrom {
         from: String,
         to: String,
         ids: Vec<u32>,
         amounts: Vec<Uint256>,
     },
-
-    // lb-token
     ApproveForAll {
         spender: String,
         approved: bool,
     },
-    // BatchTransferFrom {
-    //     from: String,
-    //     to: String,
-    //     ids: Vec<u32>,
-    //     amounts: Vec<Uint256>,
-    // },
+    CreateViewingKey {
+        entropy: String,
+        padding: Option<String>,
+    },
+    SetViewingKey {
+        key: String,
+        padding: Option<String>,
+    },
+    RevokePermit {
+        permit_name: String,
+        padding: Option<String>,
+    },
 
     // not in joe-v2
     SetContractStatus {
         contract_status: ContractStatus,
     },
-    // Receive(Snip20ReceiveMsg),
 }
 
-// TODO: should this be here at all?
+/// What users can do at the moment. The owner of the factory decides.
+///
+/// Changes to the configuration, viewing keys and permits are always possible.
 #[cw_serde]
 pub enum ContractStatus {
-    Active,         // allows all operations
-    FreezeAll,      // blocks everything except admin-protected config changes
-    LpWithdrawOnly, // blocks everything except LP withdraws and admin-protected config changes
+    /// Everything is possible.
+    Active,
+    /// Nothing moves: no swaps, deposits, withdrawals, transfers or fee collection.
+    FreezeAll,
+    /// Liquidity providers can withdraw and protocol fees can be collected, and that is all.
+    LpWithdrawOnly,
 }
 
 impl Display for ContractStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         Debug::fmt(self, f)
     }
-}
-
-impl ExecuteCallback for ExecuteMsg {
-    const BLOCK_SIZE: usize = 256;
-}
-
-#[cw_serde]
-pub enum InvokeMsg {
-    // TODO: do we need a separate InvokeMsg for swaps?
-    Swap { swap_for_y: bool, to: String },
-}
-
-// impl ExecuteCallback for InvokeMsg {
-//     const BLOCK_SIZE: usize = 256;
-// }
-
-// TODO: this could instead return just the Bytes32, since it's mainly used by lb-router
-#[cw_serde]
-pub struct SwapResponse {
-    pub amounts_out: Bytes32,
 }
 
 #[cw_serde]
@@ -463,35 +402,54 @@ pub enum QueryMsg {
     #[returns(Uint256)]
     TotalSupply { id: u32 },
     #[returns(Uint256)]
-    BalanceOf { account: String, id: u32 },
+    BalanceOf {
+        account: String,
+        key: String,
+        id: u32,
+    },
     #[returns(Vec<Uint256>)]
     BalanceOfBatch {
-        accounts: Vec<String>,
+        account: String,
+        key: String,
         ids: Vec<u32>,
     },
+    /// All bins in which the account has liquidity.
+    #[returns(super::lb_token::UserBalancesResponse)]
+    UserBalances {
+        account: String,
+        key: String,
+        page: Option<u32>,
+        page_size: Option<u32>,
+    },
+    /// The viewing key is the one of the owner.
     #[returns(bool)]
-    IsApprovedForAll { owner: String, spender: String },
+    IsApprovedForAll {
+        owner: String,
+        key: String,
+        spender: String,
+    },
+    /// The answer has the type of the query with the same name.
+    #[returns(cosmwasm_std::Binary)]
+    WithPermit {
+        permit: super::lb_token::Permit,
+        query: super::lb_token::QueryWithPermit,
+    },
 
     // not in joe-v2
-    #[returns(LbTokenResponse)]
-    GetLbToken {}, // TODO: delete
-    #[returns(LbTokenSupplyResponse)]
-    GetLbTokenSupply { id: u32 }, // TODO: delete
+    #[returns(ContractStatusResponse)]
+    GetContractStatus {},
     #[returns(BinsResponse)]
     GetBins { ids: Vec<u32> },
+    /// Lists the bins that have liquidity, from low to high ids.
     #[returns(AllBinsResponse)]
     GetAllBins {
+        /// Only bins above this one. Use the `last_id` of the previous answer to continue.
         id: Option<u32>,
+        /// Skip this many pages, counted from 0.
         page: Option<u32>,
         page_size: Option<u32>,
     },
 }
-
-impl Query for QueryMsg {
-    const BLOCK_SIZE: usize = 256;
-}
-
-// TODO: should all the query response types start with "Get"?
 
 #[cw_serde]
 pub struct FactoryResponse {
@@ -538,8 +496,8 @@ pub struct NextNonEmptyBinResponse {
 
 #[cw_serde]
 pub struct ProtocolFeesResponse {
-    pub protocol_fee_x: u128,
-    pub protocol_fee_y: u128,
+    pub protocol_fee_x: Uint128,
+    pub protocol_fee_y: Uint128,
 }
 
 #[cw_serde]
@@ -553,14 +511,9 @@ pub struct StaticFeeParametersResponse {
     pub max_volatility_accumulator: u32,
 }
 
-// TODO: decide on this. I think it's better to return flat data with generic types. but then I
-// have to do annoying type conversions internally
 #[cw_serde]
 pub struct LbHooksParametersResponse {
     pub hooks_parameters: Option<HooksParameters>,
-    // pub address: String,
-    // pub code_hash: String,
-    // pub flags: u16,
 }
 
 #[cw_serde]
@@ -581,21 +534,11 @@ pub struct OracleParametersResponse {
     pub first_timestamp: u64,
 }
 
-// TODO: try to make this simpler. try returning a tuple (u64, u64, u64) instead.
-
 #[cw_serde]
 pub struct OracleSampleResponse {
     pub cumulative_id: u64,
     pub cumulative_volatility: u64,
     pub cumulative_bin_crossed: u64,
-}
-
-// TODO: Make a second oracle to track fee averages over time. To calculate APY.
-#[cw_serde]
-pub struct OracleSampleResponse2 {
-    pub cumulative_id: u64,
-    pub cumulative_provider_fee: u64,
-    pub cumulative_protocol_fee: u64,
 }
 
 #[cw_serde]
@@ -628,13 +571,8 @@ pub struct SwapOutResponse {
 }
 
 #[cw_serde]
-pub struct LbTokenResponse {
-    pub lb_token: ContractInfo,
-}
-
-#[cw_serde]
-pub struct LbTokenSupplyResponse {
-    pub total_supply: Uint256,
+pub struct ContractStatusResponse {
+    pub contract_status: ContractStatus,
 }
 
 #[cw_serde]
@@ -643,6 +581,7 @@ pub struct BinsResponse(pub Vec<BinResponse>);
 #[cw_serde]
 pub struct AllBinsResponse {
     pub reserves: Vec<BinResponse>,
+    /// The last bin of this answer, or 0 if there are no more bins after it.
     pub last_id: u32,
     pub current_block_height: u64,
 }
@@ -659,9 +598,6 @@ impl Deref for ILbPair {
         &self.0
     }
 }
-
-// TODO: think if there's a way to have the [LbPair] type also have these methods. that way it would
-// have its associated tokens and bin step, in addition to the ContractInfo.
 
 impl ILbPair {
     pub fn get_token_x(&self, querier: QuerierWrapper) -> StdResult<TokenType> {
@@ -704,179 +640,54 @@ impl ILbPair {
             .map(|response| response.hooks_parameters)
     }
 
-    pub fn swap(&self, swap_for_y: bool, to: String) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::Swap { swap_for_y, to };
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
-    }
-    pub fn flash_loan(
+    pub fn get_swap_in(
         &self,
-        receiver: ContractInfo,
-        amounts: Bytes32,
-        data: Option<Binary>,
-    ) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::FlashLoan {
-            receiver,
-            amounts,
-            data,
-        };
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
+        querier: QuerierWrapper,
+        amount_out: Uint128,
+        swap_for_y: bool,
+    ) -> StdResult<SwapInResponse> {
+        querier.query_wasm_smart(
+            self.0.code_hash.clone(),
+            self.0.address.clone(),
+            &QueryMsg::GetSwapIn {
+                amount_out,
+                swap_for_y,
+            },
+        )
     }
-    pub fn mint(
+
+    pub fn get_swap_out(
         &self,
-        to: String,
-        liquidity_configs: Vec<LiquidityConfigurations>,
-        refund_to: String,
-    ) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::Mint {
-            to,
-            liquidity_configs,
-            refund_to,
-        };
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
+        querier: QuerierWrapper,
+        amount_in: Uint128,
+        swap_for_y: bool,
+    ) -> StdResult<SwapOutResponse> {
+        querier.query_wasm_smart(
+            self.0.code_hash.clone(),
+            self.0.address.clone(),
+            &QueryMsg::GetSwapOut {
+                amount_in,
+                swap_for_y,
+            },
+        )
     }
-    pub fn burn(
-        &self,
-        from: String,
-        to: String,
-        ids: Vec<u32>,
-        amounts_to_burn: Vec<Uint256>,
-    ) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::Burn {
-            from,
-            to,
-            ids,
-            amounts_to_burn,
-        };
 
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
+    pub fn get_contract_status(&self, querier: QuerierWrapper) -> StdResult<ContractStatus> {
+        querier
+            .query_wasm_smart::<ContractStatusResponse>(
+                self.0.code_hash.clone(),
+                self.0.address.clone(),
+                &QueryMsg::GetContractStatus {},
+            )
+            .map(|response| response.contract_status)
     }
-    pub fn collect_protocol_fees(&self) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::CollectProtocolFees {};
 
+    /// The message that makes this call to the pair.
+    pub fn execute(&self, msg: &ExecuteMsg) -> StdResult<WasmMsg> {
         Ok(WasmMsg::Execute {
             contract_addr: self.address.to_string(),
             code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
-    }
-    pub fn increase_oracle_length(&self, new_length: u16) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::IncreaseOracleLength { new_length };
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
-    }
-    pub fn set_static_fee_parameters(
-        &self,
-        base_factor: u16,
-        filter_period: u16,
-        decay_period: u16,
-        reduction_factor: u16,
-        variable_fee_control: u32,
-        protocol_share: u16,
-        max_volatility_accumulator: u32,
-    ) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::SetStaticFeeParameters {
-            base_factor,
-            filter_period,
-            decay_period,
-            reduction_factor,
-            variable_fee_control,
-            protocol_share,
-            max_volatility_accumulator,
-        };
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
-    }
-    // TODO: I need a way to set the hooks_parameters to None
-    // should both arguments be Options?
-    pub fn set_hooks_parameters(
-        &self,
-        hooks_parameters: Option<HooksParameters>,
-        on_hooks_set_data: Option<Binary>,
-    ) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::SetHooksParameters {
-            hooks_parameters,
-            on_hooks_set_data,
-        };
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
-    }
-    pub fn force_decay(&self) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::ForceDecay {};
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
-    }
-    pub fn batch_transfer_from(
-        &self,
-        from: String,
-        to: String,
-        ids: Vec<u32>,
-        amounts: Vec<Uint256>,
-    ) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::BatchTransferFrom {
-            from,
-            to,
-            ids,
-            amounts,
-        };
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
-    }
-    pub fn set_contract_status(&self, contract_status: ContractStatus) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::SetContractStatus { contract_status };
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
+            msg: to_binary(msg)?,
             funds: vec![],
         })
     }

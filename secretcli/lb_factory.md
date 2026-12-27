@@ -4,14 +4,6 @@
 
 ```sh
 secretcli tx compute instantiate 1 '{
-  "admin_auth": {
-    "address": "secret1...foobar",
-    "code_hash": "0123456789ABCDEF"
-  },
-  "query_auth": {
-    "address": "secret1...foobar",
-    "code_hash": "0123456789ABCDEF"
-  },
   "owner": "secret1...owner",
   "fee_recipient": "secret1...recipient"
 }'
@@ -24,19 +16,6 @@ secretcli tx compute instantiate 1 '{
 ```sh
 secretcli tx compute execute secret1foobar '{
   "set_lb_pair_implementation": {
-    "implementation": {
-      "id": 1,
-      "code_hash": "0123456789ABCDEF"
-    }
-  }
-}'
-```
-
-### set_lb_token_implementation
-
-```sh
-secretcli tx compute execute secret1foobar '{
-  "set_lb_token_implementation": {
     "implementation": {
       "id": 1,
       "code_hash": "0123456789ABCDEF"
@@ -63,9 +42,7 @@ secretcli tx compute execute secret1foobar '{
       }
     },
     "active_id": 8388608,
-    "bin_step": 100,
-    "viewing_key": "api_key_etc",
-    "entropy": "shade rocks"
+    "bin_step": 100
   }
 }'
 ```
@@ -206,7 +183,52 @@ secretcli tx compute execute secret1foobar '{
 }'
 ```
 
+### set_contract_status
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "set_contract_status": {
+    "contract_status": "freeze_all"
+  }
+}'
+```
+
+### transfer_ownership
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "transfer_ownership": {
+    "new_owner": "secret1...admin"
+  }
+}'
+```
+
+### accept_ownership
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "accept_ownership": {}
+}'
+```
+
 ## Query Messages with responses
+
+### get_owner
+
+```sh
+secretcli query compute query secret1foobar '{
+  "get_owner": {}
+}'
+```
+
+#### Response
+
+```json
+{
+  "owner": "secret1...owner",
+  "pending_owner": null
+}
+```
 
 ### get_min_bin_step
 
@@ -253,25 +275,6 @@ secretcli query compute query secret1foobar '{
 ```json
 {
   "lb_pair_implementation": {
-    "id": 1,
-    "code_hash": "0123456789ABCDEF"
-  }
-}
-```
-
-### get_lb_token_implementation
-
-```sh
-secretcli query compute query secret1foobar '{
-  "get_lb_token_implementation": {}
-}'
-```
-
-#### Response
-
-```json
-{
-  "lb_token_implementation": {
     "id": 1,
     "code_hash": "0123456789ABCDEF"
   }

@@ -3,6 +3,7 @@
   "title": "ExecuteMsg",
   "oneOf": [
     {
+      "description": "Works for open presets only: to the factory, the router is an ordinary user.",
       "type": "object",
       "required": [
         "create_lb_pair"
@@ -40,6 +41,7 @@
       "additionalProperties": false
     },
     {
+      "description": "The router takes the tokens from the sender, who must have given it an allowance.",
       "type": "object",
       "required": [
         "add_liquidity"
@@ -61,27 +63,7 @@
       "additionalProperties": false
     },
     {
-      "type": "object",
-      "required": [
-        "add_liquidity_native"
-      ],
-      "properties": {
-        "add_liquidity_native": {
-          "type": "object",
-          "required": [
-            "liquidity_parameters"
-          ],
-          "properties": {
-            "liquidity_parameters": {
-              "$ref": "#/definitions/LiquidityParameters"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
+      "description": "The sender must have approved the router as a spender on the pair (`ApproveForAll`).",
       "type": "object",
       "required": [
         "remove_liquidity"
@@ -145,65 +127,7 @@
       "additionalProperties": false
     },
     {
-      "type": "object",
-      "required": [
-        "remove_liquidity_native"
-      ],
-      "properties": {
-        "remove_liquidity_native": {
-          "type": "object",
-          "required": [
-            "amount_native_min",
-            "amount_token_min",
-            "amounts",
-            "bin_step",
-            "deadline",
-            "ids",
-            "to",
-            "token"
-          ],
-          "properties": {
-            "amount_native_min": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "amount_token_min": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "amounts": {
-              "type": "array",
-              "items": {
-                "$ref": "#/definitions/Uint256"
-              }
-            },
-            "bin_step": {
-              "type": "integer",
-              "format": "uint16",
-              "minimum": 0.0
-            },
-            "deadline": {
-              "$ref": "#/definitions/Uint64"
-            },
-            "ids": {
-              "type": "array",
-              "items": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0.0
-              }
-            },
-            "to": {
-              "type": "string"
-            },
-            "token": {
-              "$ref": "#/definitions/TokenType"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
+      "description": "There are two ways to pay for a swap: - send this message to the router, which then takes the tokens with an allowance - send the tokens to the router with this message inside (SNIP-20 `Send`)",
       "type": "object",
       "required": [
         "swap_exact_tokens_for_tokens"
@@ -241,76 +165,7 @@
       "additionalProperties": false
     },
     {
-      "type": "object",
-      "required": [
-        "swap_exact_tokens_for_native"
-      ],
-      "properties": {
-        "swap_exact_tokens_for_native": {
-          "type": "object",
-          "required": [
-            "amount_in",
-            "amount_out_min_native",
-            "deadline",
-            "path",
-            "to"
-          ],
-          "properties": {
-            "amount_in": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "amount_out_min_native": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "deadline": {
-              "$ref": "#/definitions/Uint64"
-            },
-            "path": {
-              "$ref": "#/definitions/Path"
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "required": [
-        "swap_exact_nativefor_tokens"
-      ],
-      "properties": {
-        "swap_exact_nativefor_tokens": {
-          "type": "object",
-          "required": [
-            "amount_out_min",
-            "deadline",
-            "path",
-            "to"
-          ],
-          "properties": {
-            "amount_out_min": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "deadline": {
-              "$ref": "#/definitions/Uint64"
-            },
-            "path": {
-              "$ref": "#/definitions/Path"
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
+      "description": "Can be paid like `SwapExactTokensForTokens`. Tokens that were sent but are not needed go back to the owner.",
       "type": "object",
       "required": [
         "swap_tokens_for_exact_tokens"
@@ -348,183 +203,7 @@
       "additionalProperties": false
     },
     {
-      "type": "object",
-      "required": [
-        "swap_tokens_for_exact_native"
-      ],
-      "properties": {
-        "swap_tokens_for_exact_native": {
-          "type": "object",
-          "required": [
-            "amount_in_max",
-            "amount_native_out",
-            "deadline",
-            "path",
-            "to"
-          ],
-          "properties": {
-            "amount_in_max": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "amount_native_out": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "deadline": {
-              "$ref": "#/definitions/Uint64"
-            },
-            "path": {
-              "$ref": "#/definitions/Path"
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "required": [
-        "swap_nativefor_exact_tokens"
-      ],
-      "properties": {
-        "swap_nativefor_exact_tokens": {
-          "type": "object",
-          "required": [
-            "amount_out",
-            "deadline",
-            "path",
-            "to"
-          ],
-          "properties": {
-            "amount_out": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "deadline": {
-              "$ref": "#/definitions/Uint64"
-            },
-            "path": {
-              "$ref": "#/definitions/Path"
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "required": [
-        "swap_exact_tokens_for_tokens_supporting_fee_on_transfer_tokens"
-      ],
-      "properties": {
-        "swap_exact_tokens_for_tokens_supporting_fee_on_transfer_tokens": {
-          "type": "object",
-          "required": [
-            "amount_in",
-            "amount_out_min",
-            "deadline",
-            "path",
-            "to"
-          ],
-          "properties": {
-            "amount_in": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "amount_out_min": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "deadline": {
-              "$ref": "#/definitions/Uint64"
-            },
-            "path": {
-              "$ref": "#/definitions/Path"
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "required": [
-        "swap_exact_tokens_for_nativesupporting_fee_on_transfer_tokens"
-      ],
-      "properties": {
-        "swap_exact_tokens_for_nativesupporting_fee_on_transfer_tokens": {
-          "type": "object",
-          "required": [
-            "amount_in",
-            "amount_out_min_native",
-            "deadline",
-            "path",
-            "to"
-          ],
-          "properties": {
-            "amount_in": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "amount_out_min_native": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "deadline": {
-              "$ref": "#/definitions/Uint64"
-            },
-            "path": {
-              "$ref": "#/definitions/Path"
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "required": [
-        "swap_exact_nativefor_tokens_supporting_fee_on_transfer_tokens"
-      ],
-      "properties": {
-        "swap_exact_nativefor_tokens_supporting_fee_on_transfer_tokens": {
-          "type": "object",
-          "required": [
-            "amount_out_min",
-            "deadline",
-            "path",
-            "to"
-          ],
-          "properties": {
-            "amount_out_min": {
-              "$ref": "#/definitions/Uint128"
-            },
-            "deadline": {
-              "$ref": "#/definitions/Uint64"
-            },
-            "path": {
-              "$ref": "#/definitions/Path"
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
+      "description": "Rescues tokens that somebody sent to the router by mistake. Only for the factory owner. The highest possible amount means everything, and works for tokens that are registered.",
       "type": "object",
       "required": [
         "sweep"
@@ -554,6 +233,7 @@
       "additionalProperties": false
     },
     {
+      "description": "Rescues liquidity that somebody sent to the router by mistake. Only for the factory owner.",
       "type": "object",
       "required": [
         "sweep_lb_token"
@@ -571,7 +251,7 @@
             "amounts": {
               "type": "array",
               "items": {
-                "$ref": "#/definitions/Uint128"
+                "$ref": "#/definitions/Uint256"
               }
             },
             "ids": {
@@ -586,7 +266,12 @@
               "type": "string"
             },
             "token": {
-              "$ref": "#/definitions/ContractInfo"
+              "description": "The pair that the liquidity belongs to.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/ContractInfo"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -595,6 +280,7 @@
       "additionalProperties": false
     },
     {
+      "description": "Lets a token tell the router about payments. Anybody can do this, once for each token.",
       "type": "object",
       "required": [
         "register"
@@ -644,6 +330,7 @@
       "additionalProperties": false
     },
     {
+      "description": "SNIP-20 receiver interface. Only token contracts send this message.",
       "type": "object",
       "required": [
         "receive"
@@ -905,12 +592,9 @@
       "type": "string"
     },
     "Version": {
-      "description": "This enum represents the version of the pair requested - V1: Joe V1 pair - V2: LB pair V2. Also called legacyPair - V2_1: LB pair V2.1 - V2_2: LB pair V2.2 (current version)",
+      "description": "The version of a pair. There is only one at the moment, with the number that it has in joe-v2.",
       "type": "string",
       "enum": [
-        "v1",
-        "v2",
-        "v2_1",
         "v2_2"
       ]
     }

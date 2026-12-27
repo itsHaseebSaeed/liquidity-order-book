@@ -1,4 +1,6 @@
-#![allow(clippy::too_many_arguments)]
+#![cfg(test)]
 
-#[cfg(test)]
-pub mod multitests;
+mod attacker;
+mod compat;
+mod exploits;
+mod harness;

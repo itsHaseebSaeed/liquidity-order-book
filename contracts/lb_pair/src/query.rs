@@ -1,9 +1,15 @@
-use crate::{helper::*, state::*, Result};
+use crate::{
+    helper::*,
+    lb_token::{DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE},
+    state::*,
+    Result,
+};
 use cosmwasm_std::{Deps, Env, Uint128, Uint256};
 use ethnum::U256;
 use liquidity_book::{
     interfaces::lb_pair::*,
     libraries::{
+        bin_helper::BinError,
         constants::SCALE_OFFSET,
         math::{
             u24::U24,
@@ -14,72 +20,6 @@ use liquidity_book::{
     },
 };
 
-// for the commented out function below
-// use shade_protocol::{
-//     swap::{
-//         amm_pair::{
-//             FeeInfo,
-//             QueryMsgResponse::{self, GetPairInfo},
-//         },
-//         core::{Fee, TokenPair},
-//     },
-//     Contract,
-// };
-
-// TODO: Revisit if this function is necessary. It seems like something that might belong in the
-//       lb-factory contract. It should at least have it's own interface and not use amm_pair's.
-// pub fn get_pair_info(deps: Deps) -> Result<QueryMsgResponse> {
-//     let factory = FACTORY.load(deps.storage)?;
-//     let lb_token = LB_TOKEN.load(deps.storage)?;
-//     let token_x = TOKEN_X.load(deps.storage)?;
-//     let token_y = TOKEN_Y.load(deps.storage)?;
-//
-//     let bin_step = BIN_STEP.load(deps.storage)?;
-//
-//     let (reserve_x, reserve_y) = RESERVES.load(deps.storage)?.decode();
-//     let parameters = PARAMETERS.load(deps.storage)?;
-//
-//     let response = GetPairInfo {
-//         liquidity_token: Contract {
-//             address: lb_token.address,
-//             code_hash: lb_token.code_hash,
-//         },
-//         factory: Some(Contract {
-//             address: factory.address.clone(),
-//             code_hash: factory.code_hash.clone(),
-//         }),
-//         pair: TokenPair(token_x, token_y, false),
-//         amount_0: Uint128::from(reserve_x),
-//         amount_1: Uint128::from(reserve_y),
-//         total_liquidity: Uint128::default(), // no global liquidity, liquidity is calculated on per bin basis
-//         contract_version: 1, // TODO set this like const AMM_PAIR_CONTRACT_VERSION: u32 = 1;
-//         fee_info: FeeInfo {
-//             shade_dao_address: Addr::unchecked(""), // TODO set shade dao address
-//             lp_fee: Fee {
-//                 // TODO set this
-//                 nom: parameters.get_base_fee(bin_step) as u64,
-//                 denom: 1_000_000_000_000_000_000,
-//             },
-//             shade_dao_fee: Fee {
-//                 nom: parameters.get_base_fee(bin_step) as u64,
-//                 denom: 1_000_000_000_000_000_000,
-//             },
-//             stable_lp_fee: Fee {
-//                 nom: parameters.get_base_fee(bin_step) as u64,
-//                 denom: 1_000_000_000_000_000_000,
-//             },
-//             stable_shade_dao_fee: Fee {
-//                 nom: parameters.get_base_fee(bin_step) as u64,
-//                 denom: 1_000_000_000_000_000_000,
-//             },
-//         },
-//         stable_info: None,
-//     };
-//
-//     Ok(response)
-// }
-
-// TODO: should we return ContractInfo instead?
 /// Returns the Liquidity Book Factory.
 pub fn get_factory(deps: Deps) -> Result<FactoryResponse> {
     Ok(FactoryResponse {
@@ -136,99 +76,81 @@ pub fn get_active_id(deps: Deps) -> Result<ActiveIdResponse> {
     Ok(ActiveIdResponse { active_id })
 }
 
-/// Returns the reserves of a bin.
-pub fn get_bin(deps: Deps, id: u32) -> Result<BinResponse> {
-    let bin_reserves = BINS.get(deps.storage, &id).unwrap_or([0u8; 32]);
-    let (bin_reserve_x, bin_reserve_y) = bin_reserves.decode();
-
-    Ok(BinResponse {
-        bin_reserve_x: bin_reserve_x.into(),
-        bin_reserve_y: bin_reserve_y.into(),
-        bin_id: id,
+/// Returns what users can do at the moment.
+pub fn get_contract_status(deps: Deps) -> Result<ContractStatusResponse> {
+    Ok(ContractStatusResponse {
+        contract_status: CONTRACT_STATUS.load(deps.storage)?,
     })
 }
 
-/// Returns the reserves of many bins.
-pub fn get_bins(deps: Deps, ids: Vec<u32>) -> Result<BinsResponse> {
-    let mut bin_responses = Vec::new();
-    for id in ids {
-        let bin: Bytes32 = BINS.get(deps.storage, &id).unwrap_or([0u8; 32]);
-        let (bin_reserve_x, bin_reserve_y) = bin.decode();
-        bin_responses.push(BinResponse {
-            bin_reserve_x: bin_reserve_x.into(),
-            bin_reserve_y: bin_reserve_y.into(),
-            bin_id: id,
-        });
-    }
+/// Returns the reserves of a bin.
+pub fn get_bin(deps: Deps, id: u32) -> BinResponse {
+    let (bin_reserve_x, bin_reserve_y) = BINS.get(deps.storage, &id).unwrap_or_default().decode();
 
-    Ok(BinsResponse(bin_responses))
+    BinResponse {
+        bin_reserve_x: bin_reserve_x.into(),
+        bin_reserve_y: bin_reserve_y.into(),
+        bin_id: id,
+    }
 }
 
-/// Returns the reserves of all bins, paginated.
+/// Returns the reserves of many bins.
+pub fn get_bins(deps: Deps, ids: Vec<u32>) -> BinsResponse {
+    BinsResponse(ids.into_iter().map(|id| get_bin(deps, id)).collect())
+}
+
+/// Lists the bins that have liquidity from low to high ids, in pages.
+///
+/// # Arguments
+///
+/// * `page` - How many pages to skip
+/// * `page_size` - How many bins to return at most. The default is 10 and the maximum is 100
+/// * `id` - Only list bins above this one
 pub fn get_all_bins(
     deps: Deps,
     env: Env,
     page: Option<u32>,
     page_size: Option<u32>,
     id: Option<u32>,
-) -> Result<AllBinsResponse> {
-    let page = page.unwrap_or(0);
-    let page_size = page_size.unwrap_or(10);
+) -> AllBinsResponse {
+    let page_size = page_size.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE) as usize;
+    let skip = page.unwrap_or(0) as usize * page_size;
 
-    let mut id = id.unwrap_or(0u32);
-    let mut bin_responses = Vec::new();
+    // `false` looks for the next bin with a higher id
+    let next = |id: &u32| Some(next_non_empty_bin(deps.storage, false, *id)).filter(is_bin);
+    let start = Some(id.unwrap_or(0)).filter(|id| *id < U24::MAX);
+    let mut ids = std::iter::successors(start.and_then(|id| next(&id)), next).skip(skip);
 
-    // let tree = BIN_TREE.load(deps.storage)?;
-    let total = if page > 0 {
-        page * page_size
-    } else {
-        page_size
-    };
+    let reserves: Vec<BinResponse> = ids
+        .by_ref()
+        .take(page_size)
+        .map(|id| get_bin(deps, id))
+        .collect();
+    let has_more = ids.next().is_some();
 
-    let mut counter: u32 = 0;
-
-    loop {
-        let next_id = TREE.find_first_left(deps.storage, id);
-        id = next_id;
-
-        if next_id == 0 || next_id == U24::MAX {
-            break;
-        }
-
-        let (bin_reserve_x, bin_reserve_y) =
-            BINS.get(deps.storage, &id).unwrap_or_default().decode();
-        bin_responses.push(BinResponse {
-            bin_reserve_x: bin_reserve_x.into(),
-            bin_reserve_y: bin_reserve_y.into(),
-            bin_id: id,
-        });
-        counter += 1;
-
-        if counter == total {
-            break;
-        }
-    }
-
-    Ok(AllBinsResponse {
-        reserves: bin_responses,
-        last_id: id,
+    AllBinsResponse {
+        last_id: match reserves.last() {
+            Some(bin) if has_more => bin.bin_id,
+            _ => 0,
+        },
+        reserves,
         current_block_height: env.block.height,
-    })
+    }
 }
 
 /// Returns the next non-empty bin.
 ///
-/// The next non-empty bin is the bin with a higher (if swap_for_y is true) or lower (if swap_for_y is false)
+/// The next non-empty bin is the bin with a lower (if swap_for_y is true) or higher (if swap_for_y is false)
 /// id that has a non-zero reserve of token X or Y.
-pub fn get_next_non_empty_bin(
-    deps: Deps,
-    swap_for_y: bool,
-    id: u32,
-) -> Result<NextNonEmptyBinResponse> {
-    // let tree = BIN_TREE.load(deps.storage)?;
-    let next_id = _get_next_non_empty_bin(deps, swap_for_y, id);
+pub fn get_next_non_empty_bin(deps: Deps, swap_for_y: bool, id: u32) -> NextNonEmptyBinResponse {
+    NextNonEmptyBinResponse {
+        next_id: next_non_empty_bin(deps.storage, swap_for_y, id),
+    }
+}
 
-    Ok(NextNonEmptyBinResponse { next_id })
+/// The tree of bins answers with the lowest or the highest id if there are no more bins.
+fn is_bin(id: &u32) -> bool {
+    *id != 0 && *id != U24::MAX
 }
 
 /// Returns the protocol fees of the Liquidity Book Pair.
@@ -236,8 +158,8 @@ pub fn get_protocol_fees(deps: Deps) -> Result<ProtocolFeesResponse> {
     let (protocol_fee_x, protocol_fee_y) = PROTOCOL_FEES.load(deps.storage)?.decode();
 
     Ok(ProtocolFeesResponse {
-        protocol_fee_x,
-        protocol_fee_y,
+        protocol_fee_x: protocol_fee_x.into(),
+        protocol_fee_y: protocol_fee_y.into(),
     })
 }
 
@@ -258,19 +180,6 @@ pub fn get_static_fee_parameters(deps: Deps) -> Result<StaticFeeParametersRespon
 
 /// Gets the hooks parameters of the Liquidity Book Pair.
 pub fn get_lb_hooks_parameters(deps: Deps) -> Result<LbHooksParametersResponse> {
-    // TODO: decide if I want to de-structure the data for the response
-    // let HooksParameters {
-    //     address,
-    //     code_hash,
-    //     flags,
-    // } = HOOKS_PARAMETERS.load(deps.storage)?;
-    //
-    // Ok(LbHooksParametersResponse {
-    //     address,
-    //     code_hash,
-    //     flags,
-    // })
-
     Ok(LbHooksParametersResponse {
         hooks_parameters: HOOKS_PARAMETERS.load(deps.storage)?,
     })
@@ -309,7 +218,6 @@ pub fn get_oracle_params(deps: Deps) -> Result<OracleParametersResponse> {
 
         let mut first_timestamp = 0u64;
 
-        // TODO: check if the +1 is correct here
         if active_size > 0 {
             sample = ORACLE.get_sample(deps.storage, 1 + (oracle_id % active_size))?;
             first_timestamp = sample.get_sample_last_update();
@@ -418,7 +326,6 @@ pub fn get_swap_in(
     let mut fee = 0u128;
 
     let bin_step = BIN_STEP.load(deps.storage)?;
-    // let tree = BIN_TREE.load(deps.storage)?;
 
     let mut parameters = PARAMETERS.load(deps.storage)?;
 
@@ -435,11 +342,7 @@ pub fn get_swap_in(
         if bin_reserves > 0 {
             let price = PriceHelper::get_price_from_id(id, bin_step)?;
 
-            let amount_out_of_bin = if bin_reserves > amount_out_left {
-                amount_out_left
-            } else {
-                bin_reserves
-            };
+            let amount_out_of_bin = bin_reserves.min(amount_out_left);
 
             parameters.update_volatility_accumulator(id)?;
 
@@ -447,13 +350,15 @@ pub fn get_swap_in(
                 U256::from(amount_out_of_bin).shift_div_round_up(SCALE_OFFSET, price)?
             } else {
                 U256::from(amount_out_of_bin).mul_shift_round_up(price, SCALE_OFFSET)?
-            }
-            .as_u128();
+            };
+            // `as_u128` would cut off the top and make the price look low
+            let amount_in_without_fee =
+                u128::try_from(amount_in_without_fee).map_err(|_| BinError::AmountOverflow)?;
 
             let total_fee = parameters.get_total_fee(bin_step)?;
             let fee_amount = amount_in_without_fee.get_fee_amount(total_fee)?;
 
-            amount_in += amount_in_without_fee + fee_amount;
+            amount_in = add(amount_in, add(amount_in_without_fee, fee_amount)?)?;
             amount_out_left -= amount_out_of_bin;
 
             fee += fee_amount;
@@ -462,9 +367,9 @@ pub fn get_swap_in(
         if amount_out_left == 0 {
             break;
         } else {
-            let next_id = _get_next_non_empty_bin(deps, swap_for_y, id);
+            let next_id = next_non_empty_bin(deps.storage, swap_for_y, id);
 
-            if next_id == 0 || next_id == U24::MAX {
+            if !is_bin(&next_id) {
                 break;
             }
 
@@ -506,7 +411,6 @@ pub fn get_swap_out(
     let mut fee = 0u128;
 
     let bin_step = BIN_STEP.load(deps.storage)?;
-    // let tree = BIN_TREE.load(deps.storage)?;
 
     let mut parameters = PARAMETERS.load(deps.storage)?;
 
@@ -524,7 +428,7 @@ pub fn get_swap_out(
 
             if amounts_in_with_fees > [0u8; 32] {
                 amounts_in_left = amounts_in_left.sub(amounts_in_with_fees)?;
-                amounts_out += amounts_out_of_bin.decode_alt(!swap_for_y);
+                amounts_out = add(amounts_out, amounts_out_of_bin.decode_alt(!swap_for_y))?;
                 fee += total_fees.decode_alt(swap_for_y);
             }
         }
@@ -532,9 +436,9 @@ pub fn get_swap_out(
         if amounts_in_left == [0u8; 32] {
             break;
         } else {
-            let next_id = _get_next_non_empty_bin(deps, swap_for_y, id);
+            let next_id = next_non_empty_bin(deps.storage, swap_for_y, id);
 
-            if next_id == 0 || next_id == U24::MAX {
+            if !is_bin(&next_id) {
                 break;
             }
 
@@ -551,17 +455,6 @@ pub fn get_swap_out(
     })
 }
 
-// TODO: this returns a ContractInfo, but the factory one only returns an Addr
-/// Returns the LB Token of the Liquidity Book Pair.
-pub fn get_lb_token(deps: Deps) -> Result<LbTokenResponse> {
-    let lb_token = LB_TOKEN.load(deps.storage)?;
-
-    Ok(LbTokenResponse { lb_token })
-}
-
-/// Returns the total supply of the associated LB Token.
-pub fn get_total_supply(deps: Deps, id: u32) -> Result<LbTokenSupplyResponse> {
-    let total_supply = _get_total_supply(deps, id)?.u256_to_uint256();
-
-    Ok(LbTokenSupplyResponse { total_supply })
+fn add(a: u128, b: u128) -> Result<u128> {
+    a.checked_add(b).ok_or(BinError::AmountOverflow.into())
 }

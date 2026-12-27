@@ -123,3 +123,71 @@ secretcli query compute query secret1foobar '{
 }
 ```
 
+### find_best_path_from_amount_out
+
+```sh
+secretcli query compute query secret1foobar '{
+  "find_best_path_from_amount_out": {
+    "route": [
+      {
+        "custom_token": {
+          "contract_addr": "secret1...foobar",
+          "token_code_hash": "0123456789ABCDEF"
+        }
+      },
+      {
+        "custom_token": {
+          "contract_addr": "secret1...foobar",
+          "token_code_hash": "0123456789ABCDEF"
+        }
+      }
+    ],
+    "amount_out": "980000"
+  }
+}'
+```
+
+#### Response
+
+```json
+{
+  "route": [
+    {
+      "custom_token": {
+        "contract_addr": "secret1...foobar",
+        "token_code_hash": "0123456789ABCDEF"
+      }
+    },
+    {
+      "custom_token": {
+        "contract_addr": "secret1...foobar",
+        "token_code_hash": "0123456789ABCDEF"
+      }
+    }
+  ],
+  "pairs": [
+    {
+      "address": "secret1...foobar",
+      "code_hash": "0123456789ABCDEF"
+    }
+  ],
+  "bin_steps": [
+    100
+  ],
+  "versions": [
+    "v2_2"
+  ],
+  "amounts": [
+    "1000000",
+    "980000"
+  ],
+  "virtual_amounts_without_slippage": [
+    "1000000",
+    "999000"
+  ],
+  "fees": [
+    "1000000000000000"
+  ]
+}
+```
+

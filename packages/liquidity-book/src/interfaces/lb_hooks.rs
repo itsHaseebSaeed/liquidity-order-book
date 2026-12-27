@@ -1,22 +1,21 @@
-use crate::{interfaces::lb_pair::ILbPair, libraries::hooks::HooksParameters, Bytes32};
+use crate::{libraries::hooks::HooksParameters, Bytes32};
 use cosmwasm_schema::{cw_serde, QueryResponses};
-use cosmwasm_std::{
-    to_binary, Addr, Binary, ContractInfo, QuerierWrapper, StdError, StdResult, Uint256, WasmMsg,
-};
+use cosmwasm_std::{Addr, Binary, ContractInfo, QuerierWrapper, StdError, StdResult, Uint256};
 use std::ops::Deref;
 
 #[derive(thiserror::Error, Debug)]
 pub enum LbHooksError {
-    #[error("Invalid caller: {0}")]
+    #[error("Only the linked LB pair can call the hooks! caller: {0}")]
     InvalidCaller(Addr),
-    #[error("not linked")]
-    NotLinked,
     #[error(transparent)]
     CwErr(#[from] StdError),
 }
 
 #[cw_serde]
-pub struct InstantiateMsg {}
+pub struct InstantiateMsg {
+    /// The only pair that these hooks work for.
+    pub lb_pair: ContractInfo,
+}
 
 #[cw_serde]
 pub enum ExecuteMsg {
@@ -35,17 +34,6 @@ pub enum ExecuteMsg {
         to: String,
         swap_for_y: bool,
         amounts_out: Bytes32,
-    },
-    BeforeFlashLoan {
-        sender: String,
-        to: String,
-        amounts: Bytes32,
-    },
-    AfterFlashLoan {
-        sender: String,
-        to: String,
-        fees: Bytes32,
-        fees_received: Bytes32,
     },
     BeforeMint {
         sender: String,
@@ -92,17 +80,17 @@ pub enum ExecuteMsg {
 #[cw_serde]
 #[derive(QueryResponses)]
 pub enum QueryMsg {
+    /// The pair that these hooks work for.
     #[returns(GetLbPairResponse)]
-    GetLbPair,
+    GetLbPair {},
+    /// Whether that pair uses these hooks at the moment.
     #[returns(IsLinkedResponse)]
-    IsLinked,
+    IsLinked {},
 }
 
 #[cw_serde]
 pub struct GetLbPairResponse {
-    // pub lb_pair: Option<ContractInfo>,
-    // TODO: let's see what happens when ILbPair gets serialized
-    pub lb_pair: Option<ILbPair>,
+    pub lb_pair: ContractInfo,
 }
 
 #[cw_serde]
@@ -124,36 +112,13 @@ impl Deref for ILbHooks {
 }
 
 impl ILbHooks {
-    pub fn on_hooks_set(
-        &self,
-        hooks_parameters: HooksParameters,
-        on_hooks_set_data: Option<Binary>,
-    ) -> StdResult<WasmMsg> {
-        let msg = ExecuteMsg::OnHooksSet {
-            hooks_parameters,
-            on_hooks_set_data,
-        };
-
-        Ok(WasmMsg::Execute {
-            contract_addr: self.address.to_string(),
-            code_hash: self.code_hash.clone(),
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        })
-    }
-
-    pub fn get_lb_pair(&self, querier: QuerierWrapper) -> StdResult<Addr> {
+    pub fn get_lb_pair(&self, querier: QuerierWrapper) -> StdResult<ContractInfo> {
         querier
             .query_wasm_smart::<GetLbPairResponse>(
                 self.0.code_hash.clone(),
                 self.0.address.clone(),
                 &QueryMsg::GetLbPair {},
             )
-            .and_then(|response| {
-                response
-                    .lb_pair
-                    .ok_or(StdError::generic_err("No linked LB pair"))
-            })
-            .map(|ilb_pair| ilb_pair.address.clone())
+            .map(|response| response.lb_pair)
     }
 }
