@@ -426,6 +426,26 @@ fn hooks_of_another_pair_are_refused() {
 }
 
 #[test]
+fn unknown_flags_are_refused() {
+    let mut w = world();
+    let hooks = deploy(&mut w, None, None);
+    for flag in (0..16)
+        .map(|bit| 1u16 << bit)
+        .filter(|flag| ALL_FLAGS & flag == 0)
+    {
+        assert_fails(
+            attach(&mut w, &hooks, flag, None),
+            "Invalid hooks parameters!",
+        );
+        assert_fails(
+            attach(&mut w, &hooks, ALL_FLAGS | flag, None),
+            "Invalid hooks parameters!",
+        );
+    }
+    attach(&mut w, &hooks, ALL_FLAGS, None).unwrap();
+}
+
+#[test]
 fn the_base_hooks_know_their_pair() {
     let mut w = world();
     let hooks = compat::deploy_hooks(&mut w);

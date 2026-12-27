@@ -847,6 +847,35 @@ fn the_router_passes_questions_on_to_the_pair() {
     }
 }
 
+/// Other contracts can ask through these functions.
+#[test]
+fn the_query_helpers_give_the_same_answers() {
+    let w = world();
+    let (querier, lb_pair) = (|| w.app.wrap(), w.pair.clone());
+    let router = ILbRouter(w.router.clone());
+    assert_eq!(router.address, w.router.address);
+    let factory = router.get_factory(querier()).unwrap().factory;
+    assert_eq!(factory, w.factory.address);
+
+    let price = Uint256::from(1u8) << 128;
+    let answer = router.get_price_from_id(querier(), lb_pair.clone(), ID_ONE);
+    assert_eq!(answer.unwrap(), price);
+    let answer = router.get_id_from_price(querier(), lb_pair.clone(), price);
+    assert_eq!(answer.unwrap(), ID_ONE);
+
+    let pair = lb_pair::ILbPair(lb_pair.clone());
+    assert_eq!(pair.get_token_x(querier()).unwrap(), token(&w.token_x));
+    assert_eq!(pair.get_token_y(querier()).unwrap(), token(&w.token_y));
+
+    let amount = Uint128::new(300_000_000);
+    let ours = router.get_swap_out(querier(), lb_pair.clone(), amount, true);
+    let theirs = pair.get_swap_out(querier(), amount, true).unwrap();
+    assert_eq!(ours.unwrap().amount_out, theirs.amount_out);
+    let ours = router.get_swap_in(querier(), lb_pair, amount, true);
+    let theirs = pair.get_swap_in(querier(), amount, true).unwrap();
+    assert_eq!(ours.unwrap().amount_in, theirs.amount_in);
+}
+
 /// A contract that pretends to be a token, and writes down the viewing keys that it is given.
 mod spy {
     use crate::harness::{wrap, World};

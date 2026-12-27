@@ -98,12 +98,6 @@ pub trait BinHelper {
 
     /// Returns the encoded amounts that were transferred to the contract for both tokens.
     fn received(&self, token_x: u128, token_y: u128) -> Result<Bytes32, BinError>;
-
-    /// Returns the encoded amounts that were transferred to the contract, only for token X.
-    fn received_x(&self, token_x: u128) -> Result<Bytes32, BinError>;
-
-    /// Returns the encoded amounts that were transferred to the contract, only for token Y.
-    fn received_y(&self, token_y: u128) -> Result<Bytes32, BinError>;
 }
 
 impl BinHelper for Bytes32 {
@@ -457,44 +451,6 @@ impl BinHelper for Bytes32 {
             .sub(*self)
             .map_err(|_| BinError::BalanceBelowReserves)
     }
-
-    /// Returns the encoded amounts that were transferred to the contract, only for token X.
-    ///
-    /// # Arguments
-    ///
-    /// * `reserves` - The reserves
-    /// * `token_x` - The token X
-    ///
-    /// # Returns
-    ///
-    /// * `amounts` - The amounts, encoded as follows:
-    ///     * [0 - 128[: amount_x
-    ///     * [128 - 256[: empty
-    fn received_x(&self, token_x: u128) -> Result<Bytes32, BinError> {
-        token_x
-            .checked_sub(self.decode_x())
-            .map(Bytes32::encode_first)
-            .ok_or(BinError::BalanceBelowReserves)
-    }
-
-    /// Returns the encoded amounts that were transferred to the contract, only for token Y.
-    ///
-    /// # Arguments
-    ///
-    /// * `reserves` - The reserves
-    /// * `token_x` - The token Y
-    ///
-    /// # Returns
-    ///
-    /// * `amounts` - The amounts, encoded as follows:
-    ///     * [0 - 128[: empty
-    ///     * [128 - 256[: amount_y
-    fn received_y(&self, token_y: u128) -> Result<Bytes32, BinError> {
-        token_y
-            .checked_sub(self.decode_y())
-            .map(Bytes32::encode_second)
-            .ok_or(BinError::BalanceBelowReserves)
-    }
 }
 
 #[cfg(test)]
@@ -544,15 +500,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
     fn test_get_amount_out_of_bin_zero_total_supply() {
-        let bin_reserves = Bytes32::encode(1000, 1000);
-        let amount_to_burn = U256::from(1000u128);
-        let total_supply = U256::from(0u128);
-
-        let _ = bin_reserves
-            .get_amount_out_of_bin(amount_to_burn, total_supply)
-            .unwrap();
+        let amount = U256::from(1000u128);
+        for bin_reserves in [Bytes32::encode(1000, 0), Bytes32::encode(0, 1000)] {
+            assert_eq!(
+                bin_reserves.get_amount_out_of_bin(amount, U256::ZERO),
+                Err(U256x256MathError::DivisionByZero.into())
+            );
+        }
     }
 
     #[test]

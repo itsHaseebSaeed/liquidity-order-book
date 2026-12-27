@@ -510,72 +510,29 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn test_revert_binary_search() {
+    fn test_revert_get_sample_at() {
         let mut deps = mock_dependencies();
         let storage = &mut deps.storage;
         let oracle = new_oracle();
+        let too_old = |answer: Result<_, StdError>| {
+            assert_eq!(answer, Err(OracleError::LookUpTimestampTooOld.into()));
+        };
 
-        let sample1 = OracleSample::encode(3, 1, 2, 3, 0, 30);
-        let sample2 = OracleSample::encode(3, 2, 3, 4, 5, 10);
-
-        // Invalid oracleId
         assert_eq!(
-            oracle.binary_search(storage, 0, 20, 3),
-            Err(StdError::GenericErr {
-                msg: OracleError::InvalidOracleId.to_string()
-            }),
-            "test_revert_BinarySearch::1"
+            oracle.get_sample_at(storage, 0, 20),
+            Err(OracleError::InvalidOracleId.into())
         );
 
-        // TODO: there is no invalid length error variant
-        // Invalid length
-        assert_eq!(
-            oracle.binary_search(storage, 1, 20, 0),
-            Err(StdError::GenericErr {
-                msg: OracleError::InvalidOracleId.to_string()
-            }),
-            "test_revert_BinarySearch::2"
-        );
-
+        let sample1 = OracleSample::encode(2, 1, 2, 3, 0, 10);
+        let sample2 = OracleSample::encode(2, 2, 3, 4, 0, 30);
         oracle.set_sample(storage, 1, sample1).unwrap();
         oracle.set_sample(storage, 2, sample2).unwrap();
-
-        // Invalid oracleId
+        too_old(oracle.get_sample_at(storage, 2, 0));
+        too_old(oracle.get_sample_at(storage, 2, 9));
         assert_eq!(
-            oracle.binary_search(storage, 0, 20, 3),
-            Err(StdError::GenericErr {
-                msg: OracleError::InvalidOracleId.to_string()
-            }),
-            "test_revert_BinarySearch::3"
-        );
-
-        // TODO: there is no invalid length error variant
-        // Invalid length
-        assert_eq!(
-            oracle.binary_search(storage, 1, 20, 0),
-            Err(StdError::GenericErr {
-                msg: OracleError::InvalidOracleId.to_string()
-            }),
-            "test_revert_BinarySearch::4"
-        );
-
-        // Invalid timestamp
-        assert_eq!(
-            oracle.binary_search(storage, 1, 9, 2),
-            Err(StdError::GenericErr {
-                msg: OracleError::LookUpTimestampTooOld.to_string()
-            }),
-            "test_revert_BinarySearch::5"
-        );
-
-        // Invalid timestamp
-        assert_eq!(
-            oracle.binary_search(storage, 1, 31, 2),
-            Err(StdError::GenericErr {
-                msg: OracleError::LookUpTimestampTooOld.to_string()
-            }),
-            "test_revert_BinarySearch::6"
+            oracle.get_sample_at(storage, 2, 10).unwrap(),
+            (10, 1, 2, 3),
+            "the oldest sample itself is still there"
         );
     }
 

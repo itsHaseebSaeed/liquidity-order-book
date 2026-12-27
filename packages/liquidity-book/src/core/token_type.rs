@@ -1,4 +1,3 @@
-use super::TokenAmount;
 use cosmwasm_schema::cw_serde;
 use cosmwasm_std::{Addr, Api, ContractInfo, CosmosMsg, Deps, StdError, StdResult, Uint128};
 use secret_toolkit::snip20;
@@ -36,49 +35,6 @@ impl TokenType {
                 code_hash: token_code_hash.clone(),
             })),
             TokenType::NativeToken { .. } => Ok(None),
-        }
-    }
-
-    pub fn is_custom_token(&self) -> bool {
-        match self {
-            TokenType::NativeToken { .. } => false,
-            TokenType::CustomToken { .. } => true,
-        }
-    }
-
-    pub fn is_native_token(&self) -> bool {
-        match self {
-            TokenType::NativeToken { .. } => true,
-            TokenType::CustomToken { .. } => false,
-        }
-    }
-
-    pub fn query_decimals(&self, deps: &Deps) -> StdResult<u8> {
-        match self {
-            TokenType::CustomToken {
-                contract_addr,
-                token_code_hash,
-                ..
-            } => Ok(snip20::token_info_query(
-                deps.querier,
-                0,
-                token_code_hash.clone(),
-                contract_addr.to_string(),
-            )?
-            .decimals),
-            TokenType::NativeToken { denom } => match denom.as_str() {
-                "uscrt" => Ok(6),
-                _ => Err(StdError::generic_err(
-                    "Cannot retrieve decimals for native token",
-                )),
-            },
-        }
-    }
-
-    pub fn new_amount(&self, amount: impl Into<Uint128> + Copy) -> TokenAmount {
-        TokenAmount {
-            token: self.clone(),
-            amount: amount.into(),
         }
     }
 }

@@ -506,12 +506,15 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn test_mul_div_round_down_div_by_zero() {
-        let x = U256::from(1u128);
-        let y = U256::from(1u128);
-        let denominator = U256::MIN; // Zero
-        let _ = U256x256Math::mul_div_round_down(&x, y, denominator).unwrap();
+    fn test_div_by_zero() {
+        let one = U256::ONE;
+        let by_zero = Err(super::U256x256MathError::DivisionByZero);
+        assert_eq!(one.mul_div_round_down(one, U256::ZERO), by_zero);
+        assert_eq!(one.mul_div_round_up(one, U256::ZERO), by_zero);
+        assert_eq!(one.shift_div_round_down(128, U256::ZERO), by_zero);
+        assert_eq!(one.shift_div_round_up(128, U256::ZERO), by_zero);
+        // the product needs more than 256 bits
+        assert_eq!(U256::MAX.mul_div_round_down(U256::MAX, U256::ZERO), by_zero);
     }
 
     #[test]
