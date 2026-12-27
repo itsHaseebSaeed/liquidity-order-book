@@ -932,7 +932,6 @@ mod tests {
         let current_timestamp = env.block.time.seconds();
 
         let mut pair_params = PairParameters::default();
-        println!("{sfp:#?}");
         pair_params
             .set_static_fee_parameters(
                 sfp.base_factor,

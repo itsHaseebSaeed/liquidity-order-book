@@ -783,6 +783,12 @@ fn the_label_of_a_new_pair_cannot_be_guessed() {
     assert!(labels[1].starts_with(&start), "{}", labels[1]);
     assert_ne!(labels[0].replacen("-10-pair-", "-25-pair-", 1), labels[1]);
     assert!(labels[1].len() <= 512, "too long for the chain");
+    // 16 digits, and not only the last ones
+    for label in &labels {
+        let (_, random) = label.rsplit_once('-').unwrap();
+        assert!(u64::from_str_radix(random, 16).unwrap() > 1 << 32);
+        assert_eq!(random.len(), 16);
+    }
 }
 
 // ---- tokens with new code ----

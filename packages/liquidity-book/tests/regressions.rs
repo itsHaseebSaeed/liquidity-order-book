@@ -209,6 +209,10 @@ fn rounding_up_past_the_maximum_is_an_error() {
 #[test]
 fn division_by_zero_is_an_error_and_not_a_crash() {
     assert!(U256::ONE.mul_div_round_down(U256::ONE, U256::ZERO).is_err());
+    // three equal numbers were an exception
+    assert!(U256::ZERO
+        .mul_div_round_down(U256::ZERO, U256::ZERO)
+        .is_err());
     assert!(U256::ONE.shift_div_round_down(128, U256::ZERO).is_err());
 }
 

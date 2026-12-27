@@ -140,11 +140,6 @@ impl U256x256Math for U256 {
     ///
     /// * `result` - The result as U256
     fn mul_div_round_down(&self, y: U256, denominator: U256) -> Result<U256, U256x256MathError> {
-        // Edge case where all three values are equal (not sure why this would ever happen)
-        if *self == y && y == denominator {
-            return Ok(*self);
-        }
-
         let (prod0, prod1) = Self::_get_mul_prods(*self, y)?;
 
         let result = Self::_get_end_of_div_round_down(*self, y, denominator, prod0, prod1)?;

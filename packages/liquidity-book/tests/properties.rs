@@ -9,7 +9,11 @@ use cosmwasm_std::testing::mock_dependencies;
 use ethnum::U256;
 use liquidity_book::libraries::{
     constants::MAX_LIQUIDITY_PER_BIN,
-    math::{tree_math::MockTreeUint24, u24::U24, u256x256_math::U256x256Math},
+    math::{
+        tree_math::MockTreeUint24,
+        u24::U24,
+        u256x256_math::{addmod, U256x256Math},
+    },
     BinHelper, Bytes32, FeeHelper, OracleMap, OracleSample, PackedUint128Math, PairParameters,
     PriceHelper, TreeUint24,
 };
@@ -138,6 +142,25 @@ proptest! {
         // the sum in div_up could pass 512 bits, so round up by hand
         let up = product / wide(d) + u8::from(!(product % wide(d)).is_zero());
         assert_exact!(x.mul_div_round_up(y, d), up);
+    }
+
+    #[test]
+    fn a_square_is_divided_exactly(x in any_u256(), d in any_u256()) {
+        for d in [d, x] {
+            if d == 0 {
+                prop_assert!(x.mul_div_round_down(x, d).is_err());
+                prop_assert!(x.mul_div_round_up(x, d).is_err());
+            } else {
+                assert_exact!(x.mul_div_round_down(x, d), wide(x) * wide(x) / wide(d));
+                assert_exact!(x.mul_div_round_up(x, d), div_up(wide(x) * wide(x), wide(d)));
+            }
+        }
+    }
+
+    #[test]
+    fn sums_are_reduced_exactly(x in any_u256(), y in any_u256(), k in any_u256()) {
+        let expected = if k == 0 { U512::zero() } else { (wide(x) + wide(y)) % wide(k) };
+        prop_assert_eq!(wide(addmod(x, y, k)), expected);
     }
 
     #[test]
