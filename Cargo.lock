@@ -1533,12 +1533,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 name = "lb-base-hooks"
 version = "0.1.0"
 dependencies = [
- "cosmwasm-schema 2.3.7",
  "liquidity-book",
- "schemars 0.8.22",
  "secret-cosmwasm-std",
  "secret-toolkit",
- "serde",
 ]
 
 [[package]]
@@ -1551,7 +1548,6 @@ dependencies = [
  "color-eyre",
  "ethnum",
  "hex",
- "hex-literal",
  "liquidity-book",
  "nanorand",
  "prost 0.13.5",
@@ -1575,10 +1571,8 @@ version = "0.1.0"
 dependencies = [
  "cosmwasm-schema 2.3.7",
  "liquidity-book",
- "schemars 0.8.22",
  "secret-cosmwasm-std",
  "secret-toolkit",
- "serde",
 ]
 
 [[package]]
@@ -1603,7 +1597,6 @@ dependencies = [
  "cosmwasm-schema 2.3.7",
  "ethnum",
  "liquidity-book",
- "schemars 0.8.22",
  "secret-cosmwasm-std",
  "secret-toolkit",
  "serde",
@@ -1613,13 +1606,10 @@ dependencies = [
 name = "lb-quoter"
 version = "0.1.0"
 dependencies = [
- "cosmwasm-schema 2.3.7",
  "ethnum",
  "liquidity-book",
- "schemars 0.8.22",
  "secret-cosmwasm-std",
  "secret-toolkit",
- "serde",
 ]
 
 [[package]]
@@ -1628,10 +1618,8 @@ version = "0.1.0"
 dependencies = [
  "cosmwasm-schema 2.3.7",
  "liquidity-book",
- "schemars 0.8.22",
  "secret-cosmwasm-std",
  "secret-toolkit",
- "serde",
 ]
 
 [[package]]
@@ -1646,7 +1634,6 @@ dependencies = [
 name = "lb-secretcli"
 version = "0.1.0"
 dependencies = [
- "cosmwasm-schema 2.3.7",
  "ethnum",
  "liquidity-book",
  "secret-cosmwasm-std",
@@ -1697,7 +1684,6 @@ dependencies = [
  "base64 0.22.1",
  "cosmwasm-schema 2.3.7",
  "ethnum",
- "hex",
  "primitive-types 0.13.1",
  "proptest",
  "schemars 0.8.22",

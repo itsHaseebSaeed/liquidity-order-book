@@ -19,6 +19,4 @@ backtraces = ["cosmwasm-std/backtraces"]
 liquidity-book = { workspace = true }
 cosmwasm-std = { workspace = true }
 cosmwasm-schema = { workspace = true }
-schemars = { workspace = true }
-serde = { workspace = true }
 secret-toolkit = { workspace = true }
