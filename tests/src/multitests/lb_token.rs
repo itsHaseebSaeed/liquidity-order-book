@@ -1,17 +1,25 @@
-use crate::multitests::test_helper::*;
-use anyhow::Ok;
-use ethnum::U256;
-use lb_libraries::{constants::SCALE_OFFSET, math::uint256_to_u256::ConvertU256};
-use serial_test::serial;
-use shade_multi_test::interfaces::{lb_factory, lb_pair, lb_token, utils::DeployedContracts};
-use shade_protocol::{
-    c_std::{ContractInfo, StdError, Uint128, Uint256},
-    liquidity_book::lb_pair::{LbPairInformation, RemoveLiquidity},
-    multi_test::App,
+use super::{
+    interfaces::{
+        lb_factory,
+        lb_pair::{self, RemoveLiquidity},
+        lb_token,
+        utils::DeployedContracts,
+    },
+    test_helper::*,
 };
+use anyhow::Ok;
+use cosmwasm_std::{ContractInfo, StdError, Uint128, Uint256};
+use ethnum::U256;
+use liquidity_book::{
+    interfaces::lb_factory::LbPairInformation,
+    libraries::{
+        constants::SCALE_OFFSET,
+        math::uint256_to_u256::{ConvertU256, ConvertUint256},
+    },
+};
+use shade_protocol::multi_test::App;
 use std::ops::{Add, Mul};
 
-pub const PRECISION: u128 = 1_000_000_000_000_000_000_u128;
 pub const ACTIVE_ID: u32 = ID_ONE - 24647;
 
 pub fn init_setup() -> Result<
@@ -25,7 +33,7 @@ pub fn init_setup() -> Result<
     anyhow::Error,
 > {
     let addrs = init_addrs();
-    let (mut app, lb_factory, deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, deployed_contracts) = setup(None)?;
 
     let silk = extract_contract_info(&deployed_contracts, SILK)?;
     let shade = extract_contract_info(&deployed_contracts, SHADE)?;
@@ -35,19 +43,17 @@ pub fn init_setup() -> Result<
     lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ACTIVE_ID,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
     let all_pairs =
-        lb_factory::query_all_lb_pairs(&mut app, &lb_factory.clone().into(), token_x, token_y)?;
+        lb_factory::query_all_lb_pairs(&mut app, &lb_factory.clone(), token_x, token_y)?;
     let lb_pair = all_pairs[0].clone();
 
-    let lb_token = lb_pair::query_lb_token(&app, &lb_pair.info.contract)?;
+    let lb_token = lb_pair::query_lb_token(&app, &lb_pair.lb_pair.contract)?;
 
     lb_token::set_viewing_key(
         &mut app,
@@ -55,17 +61,17 @@ pub fn init_setup() -> Result<
         &lb_token,
         "viewing_key".to_owned(),
     )?;
-    Ok((
-        app,
-        lb_factory.into(),
-        deployed_contracts,
-        lb_pair,
-        lb_token,
-    ))
+    Ok((app, lb_factory, deployed_contracts, lb_pair, lb_token))
+}
+
+/// The first deposit in a bin makes as many shares as the square root of its liquidity.
+fn assert_first_shares(liquidity: U256, shares: Uint256) {
+    let shares = shares.uint256_to_u256();
+    assert!(shares * shares <= liquidity);
+    assert!((shares + 1) * (shares + 1) > liquidity);
 }
 
 #[test]
-#[serial]
 pub fn test_simple_mint() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, lb_token) = init_setup()?;
@@ -92,7 +98,7 @@ pub fn test_simple_mint() -> Result<(), anyhow::Error> {
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -111,17 +117,17 @@ pub fn test_simple_mint() -> Result<(), anyhow::Error> {
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
-    let total_bins = get_total_bins(nb_bins_x as u32, nb_bins_y as u32) as u32;
+    let total_bins = get_total_bins(nb_bins_x, nb_bins_y);
 
     for i in 0..total_bins {
         let id = get_id(ACTIVE_ID, i, nb_bins_y);
         let (reserves_x, reserves_y, _) =
-            lb_pair::query_bin_reserves(&app, &lb_pair.info.contract, id)?;
-        let price = lb_pair::query_price_from_id(&app, &lb_pair.info.contract, id)?;
+            lb_pair::query_bin_reserves(&app, &lb_pair.lb_pair.contract, id)?;
+        let price = lb_pair::query_price_from_id(&app, &lb_pair.lb_pair.contract, id)?;
 
         let expected_balance_x = U256::from(reserves_x);
         let expected_balance_y = U256::from(reserves_y);
@@ -138,7 +144,7 @@ pub fn test_simple_mint() -> Result<(), anyhow::Error> {
             id.to_string(),
         )?;
 
-        assert_eq!(total.u256_to_uint256(), balance);
+        assert_first_shares(total, balance);
         assert!(balance > Uint256::MIN, "test_sample_mint::9");
     }
 
@@ -146,7 +152,6 @@ pub fn test_simple_mint() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_mint_twice() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, lb_token) = init_setup()?;
@@ -176,7 +181,7 @@ pub fn test_mint_twice() -> Result<(), anyhow::Error> {
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -191,21 +196,22 @@ pub fn test_mint_twice() -> Result<(), anyhow::Error> {
         nb_bins_x,
         nb_bins_y,
     )?;
-    let total_bins = get_total_bins(nb_bins_x as u32, nb_bins_y as u32) as u32;
+    let total_bins = get_total_bins(nb_bins_x, nb_bins_y);
 
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters.clone(),
     )?;
 
     let mut total: Vec<U256> = vec![U256::ZERO; total_bins as usize];
+    let mut shares = vec![];
     for i in 0..total_bins {
         let id = get_id(ACTIVE_ID, i, nb_bins_y);
         let (reserves_x, reserves_y, _) =
-            lb_pair::query_bin_reserves(&app, &lb_pair.info.contract, id)?;
-        let price = lb_pair::query_price_from_id(&app, &lb_pair.info.contract, id)?;
+            lb_pair::query_bin_reserves(&app, &lb_pair.lb_pair.contract, id)?;
+        let price = lb_pair::query_price_from_id(&app, &lb_pair.lb_pair.contract, id)?;
 
         let expected_balance_x = U256::from(reserves_x);
         let expected_balance_y = U256::from(reserves_y);
@@ -223,14 +229,15 @@ pub fn test_mint_twice() -> Result<(), anyhow::Error> {
             id.to_string(),
         )?;
 
-        assert_eq!(total[i as usize].u256_to_uint256(), balance);
+        assert_first_shares(total[i as usize], balance);
+        shares.push(balance);
         assert!(balance > Uint256::MIN, "test_sample_mint::9");
     }
 
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
@@ -246,12 +253,7 @@ pub fn test_mint_twice() -> Result<(), anyhow::Error> {
             id.to_string(),
         )?;
 
-        assert_eq!(
-            total[i as usize]
-                .u256_to_uint256()
-                .mul(Uint256::from(2u128)),
-            balance
-        );
+        assert_eq!(shares[i as usize].mul(Uint256::from(2u128)), balance);
         assert!(balance > Uint256::MIN, "test_sample_mint::9");
     }
 
@@ -259,7 +261,6 @@ pub fn test_mint_twice() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, lb_token) = init_setup()?;
@@ -271,7 +272,9 @@ pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
     let token_x = extract_contract_info(&deployed_contracts, SILK)?;
     let token_y = extract_contract_info(&deployed_contracts, SHADE)?;
 
-    let tokens_to_mint = vec![(SILK, amount_x + amount_x), (SHADE, amount_y + amount_y)];
+    // the router takes the whole amounts of all three deposits and gives back what is left over
+    let three = Uint128::new(3);
+    let tokens_to_mint = vec![(SILK, amount_x * three), (SHADE, amount_y * three)];
 
     mint_token_helper(
         &mut app,
@@ -285,7 +288,7 @@ pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -304,11 +307,11 @@ pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
-    let total_bins = get_total_bins(nb_bins_x as u32, nb_bins_y as u32) as u32;
+    let total_bins = get_total_bins(nb_bins_x, nb_bins_y);
     let mut balances = vec![Uint256::zero(); total_bins as usize];
 
     for i in 0..total_bins {
@@ -338,7 +341,7 @@ pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
@@ -356,7 +359,7 @@ pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
@@ -373,9 +376,12 @@ pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
         )?;
 
         if id == ACTIVE_ID {
-            assert_eq!(
+            // the pair took a composition fee, so these deposits made fewer shares
+            assert!(balance < balances[i as usize] + balances[i as usize]);
+            assert_approx_eq_rel(
                 balance,
                 balances[i as usize] + balances[i as usize],
+                Uint256::from(1_000_000_000_000_000u128), // 0.1%
                 "test_MintWithDifferentBins::1",
             );
         } else {
@@ -387,20 +393,10 @@ pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
         }
     }
 
-    let total_bins = get_total_bins(nb_bins_x as u32, nb_bins_y as u32) as u32;
+    let total_bins = get_total_bins(nb_bins_x, nb_bins_y);
 
     for i in 0..total_bins {
         let id = get_id(ACTIVE_ID, i, nb_bins_y);
-        let (reserves_x, reserves_y, _) =
-            lb_pair::query_bin_reserves(&app, &lb_pair.info.contract, id)?;
-        let price = lb_pair::query_price_from_id(&app, &lb_pair.info.contract, id)?;
-
-        let expected_balance_x = U256::from(reserves_x);
-        let expected_balance_y = U256::from(reserves_y);
-
-        let total: U256 = expected_balance_x * U256::from_str_prefixed(price.to_string().as_str())?
-            + (expected_balance_y << 128);
-
         let balance = lb_token::query_balance(
             &app,
             &lb_token,
@@ -410,7 +406,9 @@ pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
             id.to_string(),
         )?;
 
-        assert_eq!(total.u256_to_uint256(), balance);
+        // nobody else has shares
+        let supply = lb_pair::query_total_supply(&app, &lb_pair.lb_pair.contract, id)?;
+        assert_eq!(supply, balance);
         assert!(balance > Uint256::MIN, "test_sample_mint::9");
     }
 
@@ -418,7 +416,6 @@ pub fn test_mint_with_different_bins() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_simple_burn() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, lb_token) = init_setup()?;
@@ -444,7 +441,7 @@ pub fn test_simple_burn() -> Result<(), anyhow::Error> {
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -463,11 +460,11 @@ pub fn test_simple_burn() -> Result<(), anyhow::Error> {
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
-    let total_bins = get_total_bins(nb_bins_x as u32, nb_bins_y as u32) as u32;
+    let total_bins = get_total_bins(nb_bins_x, nb_bins_y);
     let mut balances = vec![Uint256::zero(); total_bins as usize];
     let mut ids = vec![0u32; total_bins as usize];
 
@@ -484,12 +481,12 @@ pub fn test_simple_burn() -> Result<(), anyhow::Error> {
         )?;
     }
 
-    let (reserves_x, reserves_y) = lb_pair::query_reserves(&app, &lb_pair.info.contract)?;
+    let (reserves_x, reserves_y) = lb_pair::query_reserves(&app, &lb_pair.lb_pair.contract)?;
 
     lb_pair::remove_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         RemoveLiquidity {
             token_x: token_type_snip20_generator(&token_x)?,
             token_y: token_type_snip20_generator(&token_y)?,
@@ -502,12 +499,12 @@ pub fn test_simple_burn() -> Result<(), anyhow::Error> {
         },
     )?;
 
-    let (reserves_x, reserves_y) = lb_pair::query_reserves(&app, &lb_pair.info.contract)?;
+    let (reserves_x, reserves_y) = lb_pair::query_reserves(&app, &lb_pair.lb_pair.contract)?;
 
     assert_eq!(reserves_x, 0u128);
     assert_eq!(reserves_y, 0u128);
 
-    let total_bins = get_total_bins(nb_bins_x as u32, nb_bins_y as u32) as u32;
+    let total_bins = get_total_bins(nb_bins_x, nb_bins_y);
 
     for i in 0..total_bins {
         let id = get_id(ACTIVE_ID, i, nb_bins_y);
@@ -523,13 +520,13 @@ pub fn test_simple_burn() -> Result<(), anyhow::Error> {
         assert_eq!(balance, Uint256::zero());
     }
 
-    let total_bins = get_total_bins(nb_bins_x as u32, nb_bins_y as u32) as u32;
+    let total_bins = get_total_bins(nb_bins_x, nb_bins_y);
 
     for i in 0..total_bins {
         let id = get_id(ACTIVE_ID, i, nb_bins_y);
         let (reserves_x, reserves_y, _) =
-            lb_pair::query_bin_reserves(&app, &lb_pair.info.contract, id)?;
-        let price = lb_pair::query_price_from_id(&app, &lb_pair.info.contract, id)?;
+            lb_pair::query_bin_reserves(&app, &lb_pair.lb_pair.contract, id)?;
+        let price = lb_pair::query_price_from_id(&app, &lb_pair.lb_pair.contract, id)?;
 
         let expected_balance_x = U256::from(reserves_x);
         let expected_balance_y = U256::from(reserves_y);
@@ -553,7 +550,6 @@ pub fn test_simple_burn() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_burn_half_twice() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, lb_token) = init_setup()?;
@@ -579,7 +575,7 @@ pub fn test_burn_half_twice() -> Result<(), anyhow::Error> {
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -598,11 +594,11 @@ pub fn test_burn_half_twice() -> Result<(), anyhow::Error> {
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
-    let total_bins = get_total_bins(nb_bins_x as u32, nb_bins_y as u32) as u32;
+    let total_bins = get_total_bins(nb_bins_x, nb_bins_y);
     let mut balances = vec![Uint256::zero(); total_bins as usize];
     let mut half_balances = vec![Uint256::zero(); total_bins as usize];
     let mut ids = vec![0u32; total_bins as usize];
@@ -625,7 +621,7 @@ pub fn test_burn_half_twice() -> Result<(), anyhow::Error> {
     lb_pair::remove_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         RemoveLiquidity {
             token_x: token_type_snip20_generator(&token_x)?,
             token_y: token_type_snip20_generator(&token_y)?,
@@ -657,7 +653,7 @@ pub fn test_burn_half_twice() -> Result<(), anyhow::Error> {
     lb_pair::remove_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         RemoveLiquidity {
             token_x: token_type_snip20_generator(&token_x)?,
             token_y: token_type_snip20_generator(&token_y)?,
@@ -673,8 +669,8 @@ pub fn test_burn_half_twice() -> Result<(), anyhow::Error> {
     for i in 0..total_bins {
         let id = get_id(ACTIVE_ID, i, nb_bins_y);
         let (reserves_x, reserves_y, _) =
-            lb_pair::query_bin_reserves(&app, &lb_pair.info.contract, id)?;
-        let price = lb_pair::query_price_from_id(&app, &lb_pair.info.contract, id)?;
+            lb_pair::query_bin_reserves(&app, &lb_pair.lb_pair.contract, id)?;
+        let price = lb_pair::query_price_from_id(&app, &lb_pair.lb_pair.contract, id)?;
 
         let expected_balance_x = U256::from(reserves_x);
         let expected_balance_y = U256::from(reserves_y);
@@ -686,7 +682,7 @@ pub fn test_burn_half_twice() -> Result<(), anyhow::Error> {
         assert_eq!(total[i as usize].u256_to_uint256(), Uint256::zero());
     }
 
-    let (reserves_x, reserves_y) = lb_pair::query_reserves(&app, &lb_pair.info.contract)?;
+    let (reserves_x, reserves_y) = lb_pair::query_reserves(&app, &lb_pair.lb_pair.contract)?;
 
     assert_eq!(reserves_x, 0u128);
     assert_eq!(reserves_y, 0u128);
@@ -695,7 +691,6 @@ pub fn test_burn_half_twice() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_revert_mint_zero_tokens() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = init_setup()?;
@@ -721,7 +716,7 @@ pub fn test_revert_mint_zero_tokens() -> Result<(), anyhow::Error> {
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -740,15 +735,15 @@ pub fn test_revert_mint_zero_tokens() -> Result<(), anyhow::Error> {
     let res = lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     );
 
     assert_eq!(
         res.unwrap_err(),
         StdError::generic_err(format!(
-            "Zero amount for bin id: {:?}",
-            ACTIVE_ID - nb_bins_y as u32 + 1
+            "Zero Shares for bin {:?}!",
+            ACTIVE_ID - nb_bins_y + 1
         ))
     );
 
@@ -756,7 +751,6 @@ pub fn test_revert_mint_zero_tokens() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_revert_burn_empty_array() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = init_setup()?;
@@ -782,7 +776,7 @@ pub fn test_revert_burn_empty_array() -> Result<(), anyhow::Error> {
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -800,7 +794,7 @@ pub fn test_revert_burn_empty_array() -> Result<(), anyhow::Error> {
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
@@ -811,7 +805,7 @@ pub fn test_revert_burn_empty_array() -> Result<(), anyhow::Error> {
     let res = lb_pair::remove_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         RemoveLiquidity {
             token_x: token_type_snip20_generator(&token_x)?,
             token_y: token_type_snip20_generator(&token_y)?,
@@ -836,7 +830,7 @@ pub fn test_revert_burn_empty_array() -> Result<(), anyhow::Error> {
     let res = lb_pair::remove_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         RemoveLiquidity {
             token_x: token_type_snip20_generator(&token_x)?,
             token_y: token_type_snip20_generator(&token_y)?,
@@ -860,7 +854,7 @@ pub fn test_revert_burn_empty_array() -> Result<(), anyhow::Error> {
     let res = lb_pair::remove_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         RemoveLiquidity {
             token_x: token_type_snip20_generator(&token_x)?,
             token_y: token_type_snip20_generator(&token_y)?,
@@ -885,7 +879,7 @@ pub fn test_revert_burn_empty_array() -> Result<(), anyhow::Error> {
     let res = lb_pair::remove_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         RemoveLiquidity {
             token_x: token_type_snip20_generator(&token_x)?,
             token_y: token_type_snip20_generator(&token_y)?,
@@ -907,7 +901,6 @@ pub fn test_revert_burn_empty_array() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_revert_burn_more_than_balance() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, lb_token) = init_setup()?;
@@ -933,7 +926,7 @@ pub fn test_revert_burn_more_than_balance() -> Result<(), anyhow::Error> {
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -951,7 +944,7 @@ pub fn test_revert_burn_more_than_balance() -> Result<(), anyhow::Error> {
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
@@ -967,12 +960,13 @@ pub fn test_revert_burn_more_than_balance() -> Result<(), anyhow::Error> {
     )?;
 
     let ids = vec![ACTIVE_ID];
-    let balances = vec![balance.add(Uint256::one())];
+    let too_much = balance.add(Uint256::one());
+    let balances = vec![too_much];
 
     let res = lb_pair::remove_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         RemoveLiquidity {
             token_x: token_type_snip20_generator(&token_x)?,
             token_y: token_type_snip20_generator(&token_y)?,
@@ -987,14 +981,18 @@ pub fn test_revert_burn_more_than_balance() -> Result<(), anyhow::Error> {
 
     assert_eq!(
         res.unwrap_err(),
-        StdError::generic_err("Generic error: insufficient funds".to_string())
+        StdError::generic_err(format!(
+            "Burn exceeds balance! account: {}, id: {}, amount: {}",
+            addrs.batman(),
+            ACTIVE_ID,
+            too_much
+        ))
     );
 
     Ok(())
 }
 
 #[test]
-#[serial]
 pub fn test_revert_burn_zero() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = init_setup()?;
@@ -1020,7 +1018,7 @@ pub fn test_revert_burn_zero() -> Result<(), anyhow::Error> {
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -1038,7 +1036,7 @@ pub fn test_revert_burn_zero() -> Result<(), anyhow::Error> {
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
@@ -1050,7 +1048,7 @@ pub fn test_revert_burn_zero() -> Result<(), anyhow::Error> {
     let res = lb_pair::remove_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         RemoveLiquidity {
             token_x: token_type_snip20_generator(&token_x)?,
             token_y: token_type_snip20_generator(&token_y)?,
@@ -1065,7 +1063,7 @@ pub fn test_revert_burn_zero() -> Result<(), anyhow::Error> {
 
     assert_eq!(
         res.unwrap_err(),
-        StdError::generic_err(format!("Zero Shares for bin id: {:?}", ACTIVE_ID))
+        StdError::generic_err(format!("Zero amount for bin {:?}!", ACTIVE_ID))
     );
 
     Ok(())

@@ -1,19 +1,11 @@
-use crate::multitests::test_helper::*;
-
-use super::test_helper::{
-    increase_allowance_helper, init_addrs, liquidity_parameters_generator, mint_token_helper,
-    setup, ID_ONE,
+use super::{
+    interfaces::{lb_factory, lb_pair, lb_token, snip20, utils::DeployedContracts},
+    test_helper::*,
 };
 use anyhow::Ok;
-use serial_test::serial;
-use shade_multi_test::interfaces::{
-    lb_factory, lb_pair, lb_token, snip20, utils::DeployedContracts,
-};
-use shade_protocol::{
-    c_std::{ContractInfo, StdError, Uint128},
-    liquidity_book::lb_pair::LbPairInformation,
-    multi_test::App,
-};
+use cosmwasm_std::{ContractInfo, StdError, Uint128};
+use liquidity_book::interfaces::lb_factory::LbPairInformation;
+use shade_protocol::multi_test::App;
 
 pub const DEPOSIT_AMOUNT: u128 = 1_000_000_000_000_000_000_u128;
 
@@ -30,7 +22,7 @@ pub fn lb_pair_setup() -> Result<
     anyhow::Error,
 > {
     let addrs = init_addrs();
-    let (mut app, lb_factory, deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, deployed_contracts) = setup(None)?;
 
     let silk = extract_contract_info(&deployed_contracts, SILK)?;
     let shade = extract_contract_info(&deployed_contracts, SHADE)?;
@@ -40,19 +32,17 @@ pub fn lb_pair_setup() -> Result<
     lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ACTIVE_ID,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
     let all_pairs =
-        lb_factory::query_all_lb_pairs(&mut app, &lb_factory.clone().into(), token_x, token_y)?;
+        lb_factory::query_all_lb_pairs(&mut app, &lb_factory.clone(), token_x, token_y)?;
     let lb_pair = all_pairs[0].clone();
 
-    let lb_token = lb_pair::query_lb_token(&app, &lb_pair.info.contract)?;
+    let lb_token = lb_pair::query_lb_token(&app, &lb_pair.lb_pair.contract)?;
 
     lb_token::set_viewing_key(
         &mut app,
@@ -83,7 +73,7 @@ pub fn lb_pair_setup() -> Result<
         &mut app,
         &deployed_contracts,
         addrs.batman().into_string(),
-        lb_pair.info.contract.address.to_string(),
+        lb_pair.lb_pair.contract.address.to_string(),
         tokens_to_mint,
     )?;
 
@@ -102,21 +92,14 @@ pub fn lb_pair_setup() -> Result<
     lb_pair::add_liquidity(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         liquidity_parameters,
     )?;
 
-    Ok((
-        app,
-        lb_factory.into(),
-        deployed_contracts,
-        lb_pair,
-        lb_token,
-    ))
+    Ok((app, lb_factory, deployed_contracts, lb_pair, lb_token))
 }
 
 #[test]
-#[serial]
 pub fn test_fuzz_swap_in_x() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = lb_pair_setup()?;
@@ -124,7 +107,7 @@ pub fn test_fuzz_swap_in_x() -> Result<(), anyhow::Error> {
     let amount_out = Uint128::from(generate_random(1u128, DEPOSIT_AMOUNT - 1));
 
     let (amount_in, amount_out_left, _fee) =
-        lb_pair::query_swap_in(&app, &lb_pair.info.contract, amount_out, true)?;
+        lb_pair::query_swap_in(&app, &lb_pair.lb_pair.contract, amount_out, true)?;
     assert_eq!(amount_out_left, Uint128::zero());
 
     let tokens_to_mint = vec![(SHADE, amount_in)];
@@ -151,7 +134,7 @@ pub fn test_fuzz_swap_in_x() -> Result<(), anyhow::Error> {
     lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_x,
         amount_in,
@@ -179,7 +162,6 @@ pub fn test_fuzz_swap_in_x() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_fuzz_swap_in_y() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = lb_pair_setup()?;
@@ -187,7 +169,7 @@ pub fn test_fuzz_swap_in_y() -> Result<(), anyhow::Error> {
     let amount_out = Uint128::from(generate_random(1u128, DEPOSIT_AMOUNT - 1));
 
     let (amount_in, amount_out_left, _fee) =
-        lb_pair::query_swap_in(&app, &lb_pair.info.contract, amount_out, false)?;
+        lb_pair::query_swap_in(&app, &lb_pair.lb_pair.contract, amount_out, false)?;
     assert_eq!(amount_out_left, Uint128::zero());
 
     let tokens_to_mint = vec![(SILK, amount_in)];
@@ -205,7 +187,7 @@ pub fn test_fuzz_swap_in_y() -> Result<(), anyhow::Error> {
     lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_y,
         amount_in,
@@ -233,7 +215,6 @@ pub fn test_fuzz_swap_in_y() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_fuzz_swap_out_for_y() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = lb_pair_setup()?;
@@ -241,7 +222,7 @@ pub fn test_fuzz_swap_out_for_y() -> Result<(), anyhow::Error> {
     let amount_in = Uint128::from(generate_random(1u128, DEPOSIT_AMOUNT - 1));
 
     let (amount_out, amount_in_left, _fee) =
-        lb_pair::query_swap_out(&app, &lb_pair.info.contract, amount_in, true)?;
+        lb_pair::query_swap_out(&app, &lb_pair.lb_pair.contract, amount_in, true)?;
 
     assert!(amount_out > Uint128::zero());
     assert_eq!(amount_in_left, Uint128::zero());
@@ -261,7 +242,7 @@ pub fn test_fuzz_swap_out_for_y() -> Result<(), anyhow::Error> {
     lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_x,
         amount_in,
@@ -289,7 +270,6 @@ pub fn test_fuzz_swap_out_for_y() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_fuzz_swap_out_for_y_send_someone() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = lb_pair_setup()?;
@@ -297,7 +277,7 @@ pub fn test_fuzz_swap_out_for_y_send_someone() -> Result<(), anyhow::Error> {
     let amount_in = Uint128::from(generate_random(1u128, DEPOSIT_AMOUNT - 1));
 
     let (amount_out, amount_in_left, _fee) =
-        lb_pair::query_swap_out(&app, &lb_pair.info.contract, amount_in, true)?;
+        lb_pair::query_swap_out(&app, &lb_pair.lb_pair.contract, amount_in, true)?;
 
     assert!(amount_out > Uint128::zero());
     assert_eq!(amount_in_left, Uint128::zero());
@@ -317,7 +297,7 @@ pub fn test_fuzz_swap_out_for_y_send_someone() -> Result<(), anyhow::Error> {
     lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.joker().to_string()),
         token_x,
         amount_in,
@@ -353,7 +333,6 @@ pub fn test_fuzz_swap_out_for_y_send_someone() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_fuzz_swap_out_for_x() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = lb_pair_setup()?;
@@ -361,7 +340,7 @@ pub fn test_fuzz_swap_out_for_x() -> Result<(), anyhow::Error> {
     let amount_in = Uint128::from(generate_random(1u128, DEPOSIT_AMOUNT - 1));
 
     let (amount_out, amount_in_left, _fee) =
-        lb_pair::query_swap_out(&app, &lb_pair.info.contract, amount_in, false)?;
+        lb_pair::query_swap_out(&app, &lb_pair.lb_pair.contract, amount_in, false)?;
 
     assert!(amount_out > Uint128::zero());
     assert_eq!(amount_in_left, Uint128::zero());
@@ -381,7 +360,7 @@ pub fn test_fuzz_swap_out_for_x() -> Result<(), anyhow::Error> {
     lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_y,
         amount_in,
@@ -409,7 +388,6 @@ pub fn test_fuzz_swap_out_for_x() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 
 pub fn test_revert_swap_insufficient_amount_in() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
@@ -420,7 +398,7 @@ pub fn test_revert_swap_insufficient_amount_in() -> Result<(), anyhow::Error> {
     let result = lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_x,
         Uint128::zero(),
@@ -429,7 +407,7 @@ pub fn test_revert_swap_insufficient_amount_in() -> Result<(), anyhow::Error> {
     assert_eq!(
         result,
         Err(StdError::GenericErr {
-            msg: "Insufficient amount in!".to_string()
+            msg: "The amount cannot be zero!".to_string()
         })
     );
 
@@ -438,7 +416,7 @@ pub fn test_revert_swap_insufficient_amount_in() -> Result<(), anyhow::Error> {
     let result = lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_y,
         Uint128::zero(),
@@ -447,7 +425,7 @@ pub fn test_revert_swap_insufficient_amount_in() -> Result<(), anyhow::Error> {
     assert_eq!(
         result,
         Err(StdError::GenericErr {
-            msg: "Insufficient amount in!".to_string()
+            msg: "The amount cannot be zero!".to_string()
         })
     );
 
@@ -455,7 +433,6 @@ pub fn test_revert_swap_insufficient_amount_in() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_revert_swap_insufficient_amount_out() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = lb_pair_setup()?;
@@ -478,7 +455,7 @@ pub fn test_revert_swap_insufficient_amount_out() -> Result<(), anyhow::Error> {
     let result = lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_x,
         token_amount,
@@ -506,7 +483,7 @@ pub fn test_revert_swap_insufficient_amount_out() -> Result<(), anyhow::Error> {
     let result = lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_y,
         token_amount,
@@ -523,7 +500,6 @@ pub fn test_revert_swap_insufficient_amount_out() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_revert_swap_out_of_liquidity() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
     let (mut app, _lb_factory, deployed_contracts, lb_pair, _lb_token) = lb_pair_setup()?;
@@ -545,7 +521,7 @@ pub fn test_revert_swap_out_of_liquidity() -> Result<(), anyhow::Error> {
     let result = lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_x,
         token_amount,
@@ -572,7 +548,7 @@ pub fn test_revert_swap_out_of_liquidity() -> Result<(), anyhow::Error> {
     let result = lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_y,
         token_amount,
@@ -589,10 +565,9 @@ pub fn test_revert_swap_out_of_liquidity() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 fn test_revert_zero_bin_reserves() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, deployed_contracts) = setup(None)?;
 
     let silk = extract_contract_info(&deployed_contracts, SILK)?;
     let shade = extract_contract_info(&deployed_contracts, SHADE)?;
@@ -602,17 +577,15 @@ fn test_revert_zero_bin_reserves() -> Result<(), anyhow::Error> {
     lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ACTIVE_ID,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
 
     let all_pairs =
-        lb_factory::query_all_lb_pairs(&mut app, &lb_factory.clone().into(), token_x, token_y)?;
+        lb_factory::query_all_lb_pairs(&mut app, &lb_factory.clone(), token_x, token_y)?;
     let lb_pair = all_pairs[0].clone();
     // Simulate transferring 2e18 tokens to the LB pair contract
     let token_amount = Uint128::from(2 * DEPOSIT_AMOUNT);
@@ -631,7 +604,7 @@ fn test_revert_zero_bin_reserves() -> Result<(), anyhow::Error> {
     let result = lb_pair::swap_snip_20(
         &mut app,
         addrs.batman().as_str(),
-        &lb_pair.info.contract,
+        &lb_pair.lb_pair.contract,
         Some(addrs.batman().to_string()),
         token_x,
         token_amount,
@@ -640,7 +613,7 @@ fn test_revert_zero_bin_reserves() -> Result<(), anyhow::Error> {
     assert_eq!(
         result,
         Err(StdError::GenericErr {
-            msg: format!("could not get bin reserves for active id: {}", ACTIVE_ID).to_string()
+            msg: "Not enough liquidity!".to_string()
         })
     );
 

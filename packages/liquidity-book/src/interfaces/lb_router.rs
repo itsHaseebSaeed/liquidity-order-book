@@ -11,7 +11,7 @@ pub enum LbRouterError {
     NotFactoryOwner,
     #[error("Bin id overflows: {id}!")]
     IdOverflows { id: i64 },
-    #[error("Path lengths mismatch!")]
+    #[error("Lengths mismatch!")]
     LengthsMismatch,
     #[error("Wrong token order!")]
     WrongTokenOrder,

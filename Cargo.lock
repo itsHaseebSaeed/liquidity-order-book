@@ -1658,6 +1658,7 @@ name = "lb-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "cosmwasm-schema 2.3.7",
  "ethnum",
  "lb-base-hooks",
@@ -1667,6 +1668,7 @@ dependencies = [
  "lb-router",
  "liquidity-book",
  "proptest",
+ "rand",
  "schemars 0.8.22",
  "secret-cosmwasm-std",
  "secret-toolkit",

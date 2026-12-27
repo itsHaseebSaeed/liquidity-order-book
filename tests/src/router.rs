@@ -238,9 +238,9 @@ fn bad_deposits_are_refused() {
         ),
         (Box::new(move |p| p.token_y = token(&z)), "does not exist"),
         (Box::new(|p| p.bin_step = 25), "does not exist"),
-        (Box::new(|p| p.delta_ids = vec![0]), "lengths mismatch"),
-        (Box::new(|p| p.distribution_x = vec![]), "lengths mismatch"),
-        (Box::new(|p| p.distribution_y = vec![]), "lengths mismatch"),
+        (Box::new(|p| p.delta_ids = vec![0]), "Lengths mismatch"),
+        (Box::new(|p| p.distribution_x = vec![]), "Lengths mismatch"),
+        (Box::new(|p| p.distribution_y = vec![]), "Lengths mismatch"),
         (
             Box::new(|p| p.active_id_desired = 1 << 24),
             "ID desired overflows",
@@ -477,23 +477,23 @@ fn bad_swaps_are_refused() {
         ),
         (
             exact_in(1_000, 0, path(&[], &[&x]), "bob", LATER),
-            "lengths mismatch",
+            "Lengths mismatch",
         ),
         (
             exact_in(1_000, 0, path(&[], &[]), "bob", LATER),
-            "lengths mismatch",
+            "Lengths mismatch",
         ),
         (
             exact_in(1_000, 0, path(&[10], &[&x]), "bob", LATER),
-            "lengths mismatch",
+            "Lengths mismatch",
         ),
         (
             exact_in(1_000, 0, path(&[10], &[&x, &y, &z]), "bob", LATER),
-            "lengths mismatch",
+            "Lengths mismatch",
         ),
         (
             exact_in(1_000, 0, wrong_versions, "bob", LATER),
-            "lengths mismatch",
+            "Lengths mismatch",
         ),
         (
             exact_in(1_000, 0, path(&[10], &[&x, &z]), "bob", LATER),

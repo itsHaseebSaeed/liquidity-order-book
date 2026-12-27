@@ -18,10 +18,12 @@ lb-quoter = { path = "../contracts/lb_quoter" }
 lb-router = { path = "../contracts/lb_router" }
 
 anyhow = { workspace = true }
+base64 = { workspace = true }
 cosmwasm-schema = { workspace = true }
 cosmwasm-std = { workspace = true }
 ethnum = { workspace = true }
 proptest = { workspace = true }
+rand = { workspace = true }
 schemars = { workspace = true }
 secret-toolkit = { workspace = true }
 serde = { workspace = true }

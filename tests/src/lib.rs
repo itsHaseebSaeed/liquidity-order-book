@@ -9,6 +9,9 @@ mod exploits;
 mod factory;
 mod hooks;
 mod lp_token;
+mod oracle;
 mod pair;
 mod quoter;
 mod router;
+
+mod multitests;
