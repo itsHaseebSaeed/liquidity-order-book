@@ -145,6 +145,12 @@ pub fn main() -> io::Result<()> {
         },
     };
 
+    let update_code_hashes_on_pair = ExecuteMsg::UpdateCodeHashesOnPair {
+        token_x: TokenType::example(),
+        token_y: TokenType::example(),
+        bin_step: BIN_STEP,
+    };
+
     let set_contract_status = ExecuteMsg::SetContractStatus {
         contract_status: ContractStatus::FreezeAll,
     };
@@ -168,6 +174,7 @@ pub fn main() -> io::Result<()> {
         add_quote_asset,
         remove_quote_asset,
         force_decay,
+        update_code_hashes_on_pair,
         set_contract_status,
         transfer_ownership,
         accept_ownership

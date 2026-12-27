@@ -11,19 +11,24 @@ pub const PAYOUT_REPLY_ID: u64 = 2;
 
 /// The tokens that are in the pair right now, as reported by the token contracts.
 pub fn query_balances(deps: Deps, env: &Env) -> Result<(u128, u128)> {
-    let balance = |token: &Item<TokenType, Json>, viewing_key: &Item<String>| -> Result<u128> {
-        let balance = token.load(deps.storage)?.query_balance(
-            deps,
-            env.contract.address.to_string(),
-            viewing_key.load(deps.storage)?,
-        )?;
-        Ok(balance.u128())
-    };
-
     Ok((
-        balance(&TOKEN_X, &VIEWING_KEY_X)?,
-        balance(&TOKEN_Y, &VIEWING_KEY_Y)?,
+        query_balance(deps, env, &TOKEN_X, &VIEWING_KEY_X)?,
+        query_balance(deps, env, &TOKEN_Y, &VIEWING_KEY_Y)?,
     ))
+}
+
+pub fn query_balance(
+    deps: Deps,
+    env: &Env,
+    token: &Item<TokenType, Json>,
+    viewing_key: &Item<String>,
+) -> Result<u128> {
+    let balance = token.load(deps.storage)?.query_balance(
+        deps,
+        env.contract.address.to_string(),
+        viewing_key.load(deps.storage)?,
+    )?;
+    Ok(balance.u128())
 }
 
 /// Transfers the encoded amounts to the recipient for both tokens, after the messages that are already

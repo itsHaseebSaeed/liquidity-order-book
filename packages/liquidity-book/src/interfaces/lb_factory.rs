@@ -102,6 +102,8 @@ pub enum LbFactoryError {
     UnknownReplyId { id: u64 },
     #[error("Reply data is missing!")]
     ReplyDataMissing,
+    #[error("The block has no random number!")]
+    MissingRandomness,
 
     // from cosmwasm
     #[error(transparent)]
@@ -355,6 +357,17 @@ pub enum ExecuteMsg {
     },
 
     // not in joe-v2
+    /// Tells a pair that the code of a token was replaced (`MsgMigrateContract`). Every message
+    /// and query carries the code hash of its target, so until then the pair cannot use the token,
+    /// and nobody can withdraw it.
+    ///
+    /// Send the tokens with their current code hashes. If one of them is a quote asset, remove it
+    /// and add it again as well, for the pairs that are created later.
+    UpdateCodeHashesOnPair {
+        token_x: TokenType,
+        token_y: TokenType,
+        bin_step: u16,
+    },
     SetContractStatus {
         contract_status: ContractStatus,
     },

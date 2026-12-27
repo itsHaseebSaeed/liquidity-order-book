@@ -93,7 +93,8 @@ pub fn user_balances(
 ) -> StdResult<UserBalancesResponse> {
     let balances = BALANCES.add_suffix(account.as_bytes());
     let page_size = page_size.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
-    let skip = page.unwrap_or(0) as usize * page_size as usize;
+    // `usize` is as small as `u32` on the chain
+    let skip = page.unwrap_or(0).saturating_mul(page_size) as usize;
 
     Ok(UserBalancesResponse {
         balances: balances

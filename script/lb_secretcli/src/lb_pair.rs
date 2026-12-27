@@ -161,6 +161,12 @@ pub fn main() -> io::Result<()> {
 
     let force_decay = ExecuteMsg::ForceDecay {};
 
+    let update_code_hashes = ExecuteMsg::UpdateCodeHashes {
+        token_x_code_hash: ContractInfo::example().code_hash,
+        token_y_code_hash: ContractInfo::example().code_hash,
+        factory_code_hash: ContractInfo::example().code_hash,
+    };
+
     let set_contract_status = ExecuteMsg::SetContractStatus {
         contract_status: ContractStatus::FreezeAll,
     };
@@ -177,6 +183,7 @@ pub fn main() -> io::Result<()> {
         collect_protocol_fees,
         set_static_fee_parameters,
         force_decay,
+        update_code_hashes,
         set_contract_status
     );
 

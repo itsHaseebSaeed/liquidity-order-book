@@ -5,6 +5,7 @@ use cosmwasm_std::{
 };
 use ethnum::U256;
 use liquidity_book::{
+    core::TokenType,
     interfaces::{
         lb_hooks::{self, ILbHooks},
         lb_pair::*,
@@ -13,6 +14,7 @@ use liquidity_book::{
     libraries::{
         hooks::{self, HooksParameters},
         math::{
+            sample_math::OracleSample,
             u24::U24,
             uint256_to_u256::{ConvertU256, ConvertUint256},
         },
@@ -646,6 +648,7 @@ pub fn collect_protocol_fees(deps: DepsMut, info: MessageInfo) -> Result<Respons
 /// * `new_length` - The new length of the oracle
 pub fn increase_oracle_length(
     deps: DepsMut,
+    env: Env,
     info: MessageInfo,
     new_length: u16,
 ) -> Result<Response> {
@@ -657,6 +660,11 @@ pub fn increase_oracle_length(
     if oracle_id == 0 {
         oracle_id = 1;
         PARAMETERS.save(deps.storage, parameters.set_oracle_id(oracle_id))?;
+
+        // The history starts now. An empty sample would be one from the year 1970, and the oracle
+        // would answer for all the time since then, with the price of today.
+        let first_sample = OracleSample::encode(0, 0, 0, 0, 0, env.block.time.seconds());
+        ORACLE.set_sample(deps.storage, oracle_id, first_sample)?;
     }
 
     ORACLE.increase_length(deps.storage, oracle_id, new_length)?;
@@ -739,6 +747,54 @@ pub fn force_decay(deps: DepsMut, info: MessageInfo) -> Result<Response> {
     );
 
     Ok(Response::new().add_event(event))
+}
+
+/// Replaces the code hashes of the tokens and of the factory, after somebody has replaced their code.
+/// With an old one, the chain refuses all messages and queries of the pair.
+///
+/// Can only be called by the factory.
+///
+/// # Arguments
+///
+/// * `token_x_code_hash` - The code hash of token X
+/// * `token_y_code_hash` - The code hash of token Y
+/// * `factory_code_hash` - The code hash of the factory
+pub fn update_code_hashes(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    token_x_code_hash: String,
+    token_y_code_hash: String,
+    factory_code_hash: String,
+) -> Result<Response> {
+    only_factory(deps.as_ref(), &info.sender)?;
+
+    let mut factory = FACTORY.load(deps.storage)?;
+    factory.0.code_hash = factory_code_hash;
+    FACTORY.save(deps.storage, &factory)?;
+
+    let mut response = Response::new();
+    for (token, viewing_key, code_hash) in [
+        (&TOKEN_X, &VIEWING_KEY_X, token_x_code_hash),
+        (&TOKEN_Y, &VIEWING_KEY_Y, token_y_code_hash),
+    ] {
+        let mut contract = token
+            .load(deps.storage)?
+            .into_contract_info()
+            .ok_or(Error::TokenNotSupported)?;
+        // The other token may be broken. That must not stop the repair of this one.
+        if contract.code_hash == code_hash {
+            continue;
+        }
+        contract.code_hash = code_hash;
+        response = response.add_event(Event::code_hash_updated(&contract));
+        token.save(deps.storage, &TokenType::from(contract))?;
+
+        // The chain refuses a wrong code hash, and then this fails.
+        query_balance(deps.as_ref(), &env, token, viewing_key)?;
+    }
+
+    Ok(response)
 }
 
 /// Sets the hooks parameters of the pool, or removes the hooks.

@@ -157,6 +157,18 @@ secretcli tx compute execute secret1foobar '{
 }'
 ```
 
+### update_code_hashes
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "update_code_hashes": {
+    "token_x_code_hash": "0123456789ABCDEF",
+    "token_y_code_hash": "0123456789ABCDEF",
+    "factory_code_hash": "0123456789ABCDEF"
+  }
+}'
+```
+
 ### set_contract_status
 
 ```sh

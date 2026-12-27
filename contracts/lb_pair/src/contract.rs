@@ -123,7 +123,7 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
         }
         ExecuteMsg::CollectProtocolFees {} => collect_protocol_fees(deps, info),
         ExecuteMsg::IncreaseOracleLength { new_length } => {
-            increase_oracle_length(deps, info, new_length)
+            increase_oracle_length(deps, env, info, new_length)
         }
 
         // for the factory
@@ -151,6 +151,18 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
             on_hooks_set_data,
         } => set_hooks_parameters(deps, env, info, hooks_parameters, on_hooks_set_data),
         ExecuteMsg::ForceDecay {} => force_decay(deps, info),
+        ExecuteMsg::UpdateCodeHashes {
+            token_x_code_hash,
+            token_y_code_hash,
+            factory_code_hash,
+        } => update_code_hashes(
+            deps,
+            env,
+            info,
+            token_x_code_hash,
+            token_y_code_hash,
+            factory_code_hash,
+        ),
 
         // lb-token
         ExecuteMsg::ApproveForAll { spender, approved } => {
@@ -188,6 +200,7 @@ fn check_status(deps: Deps, msg: &ExecuteMsg) -> Result<()> {
         ExecuteMsg::SetStaticFeeParameters { .. }
         | ExecuteMsg::SetHooksParameters { .. }
         | ExecuteMsg::ForceDecay {}
+        | ExecuteMsg::UpdateCodeHashes { .. }
         | ExecuteMsg::CreateViewingKey { .. }
         | ExecuteMsg::SetViewingKey { .. }
         | ExecuteMsg::RevokePermit { .. }
@@ -234,7 +247,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary> {
         QueryMsg::GetActiveId {} => to_binary(&get_active_id(deps)?),
         QueryMsg::GetBin { id } => to_binary(&get_bin(deps, id)),
         QueryMsg::GetNextNonEmptyBin { swap_for_y, id } => {
-            to_binary(&get_next_non_empty_bin(deps, swap_for_y, id))
+            to_binary(&get_next_non_empty_bin(deps, swap_for_y, id)?)
         }
         QueryMsg::GetProtocolFees {} => to_binary(&get_protocol_fees(deps)?),
         QueryMsg::GetStaticFeeParameters {} => to_binary(&get_static_fee_parameters(deps)?),

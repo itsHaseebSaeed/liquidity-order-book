@@ -117,12 +117,13 @@ pub fn create_lb_pair(
         code_id: implementation.id,
         code_hash: implementation.code_hash,
         label: format!(
-            "{}-{}-{}-pair-{}-{}",
+            "{}-{}-{}-pair-{}-{}-{}",
             token_x.unique_key(),
             token_y.unique_key(),
             bin_step,
             env.contract.address,
             implementation.id,
+            random_suffix(&env)?,
         ),
         msg: to_binary(&lb_pair::InstantiateMsg {
             factory: env.contract,
@@ -203,7 +204,9 @@ pub fn register_lb_pair(deps: DepsMut, reply_data: Binary) -> Result<Response> {
         .add_event(event))
 }
 
-/// Function to set whether the pair is ignored or not for routing, it will make the pair unusable by the router.
+/// Function to set whether the pair is ignored or not for routing. The quoter does not suggest pairs
+/// that are ignored, but whoever names one in a path can still use it. To stop a pair, use the
+/// `SetContractStatus` message of the pair.
 /// Needs to be called by the owner.
 ///
 /// Reverts if:
@@ -441,6 +444,50 @@ pub fn force_decay(deps: DepsMut, pair: LbPair) -> Result<Response> {
     let lb_pair = get_lb_pair(deps.as_ref(), &pair.token_x, &pair.token_y, pair.bin_step)?.lb_pair;
 
     let msg = ILbPair(lb_pair.contract).execute(&lb_pair::ExecuteMsg::ForceDecay {})?;
+
+    Ok(Response::new().add_message(msg))
+}
+
+/// Tells a pair that the code of one of its tokens, or of the factory itself, was replaced.
+/// Needs to be called by the owner.
+///
+/// The router gets the code hashes of the tokens from here, so the registry changes too.
+///
+/// Reverts if:
+/// - The pair doesn't exist
+/// - A new code hash is wrong
+pub fn update_code_hashes_on_pair(
+    deps: DepsMut,
+    env: Env,
+    token_a: TokenType,
+    token_b: TokenType,
+    bin_step: u16,
+) -> Result<Response> {
+    let mut information = get_lb_pair(deps.as_ref(), &token_a, &token_b, bin_step)?;
+    let lb_pair = &mut information.lb_pair;
+
+    let is_token_x = |token: &ContractInfo| token.address.as_str() == lb_pair.token_x.unique_key();
+    let [token_a, token_b] = [token_a, token_b].map(|token| {
+        token
+            .validate_snip20(deps.api)?
+            .ok_or(Error::TokenNotSupported)
+    });
+    let (token_x, token_y) = match (token_a?, token_b?) {
+        (a, b) if is_token_x(&a) => (a, b),
+        (a, b) => (b, a),
+    };
+
+    let msg =
+        ILbPair(lb_pair.contract.clone()).execute(&lb_pair::ExecuteMsg::UpdateCodeHashes {
+            token_x_code_hash: token_x.code_hash.clone(),
+            token_y_code_hash: token_y.code_hash.clone(),
+            factory_code_hash: env.contract.code_hash,
+        })?;
+
+    lb_pair.token_x = token_x.into();
+    lb_pair.token_y = token_y.into();
+    let (key_a, key_b) = sorted_keys(&lb_pair.token_x, &lb_pair.token_y);
+    LB_PAIRS_INFO.insert(deps.storage, &(key_a, key_b, bin_step), &information)?;
 
     Ok(Response::new().add_message(msg))
 }

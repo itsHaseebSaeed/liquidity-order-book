@@ -19,11 +19,11 @@ struct Sample {
 struct History(Vec<Sample>);
 
 impl History {
-    /// The first sample of a new oracle is empty.
-    fn new() -> Self {
+    /// The oracle starts with a sample of the moment when it is switched on.
+    fn new(start: u64) -> Self {
         Self(vec![Sample {
-            created: 0,
-            updated: 0,
+            created: start,
+            updated: start,
             id: 0,
             volatility: 0,
             crossed: 0,
@@ -142,18 +142,64 @@ fn swap(w: &mut World, history: &mut History, swap_for_y: bool, amount: u128) {
 #[test]
 fn an_oracle_without_space_has_no_history() {
     let mut w = world();
-    let mut ignored = History::new();
+    let mut ignored = History::new(now(&w));
     swap(&mut w, &mut ignored, true, 300_000_000);
     w.advance_time(200);
     assert_eq!(sample_at(&w, now(&w)), (0, 0, 0));
     assert_eq!(parameters(&w).size, 0);
 }
 
+/// If it answered for the time before, then somebody could move the price, switch the oracle on, and
+/// the average price of the last day would be the price of that moment.
+#[test]
+fn the_history_starts_when_the_oracle_is_switched_on() {
+    let mut w = world();
+    let bob = addr("bob");
+    w.advance_time(100_000);
+    // there was a swap before
+    w.swap(&bob, true, 850_000_000).unwrap();
+    let active_id = w.active_id();
+    assert!(active_id < ID_ONE);
+    let swapped = now(&w);
+    w.advance_time(1_000);
+    grow(&mut w, 10);
+
+    let start = now(&w);
+    let too_old = |w: &World, lookup_timestamp| {
+        let msg = QueryMsg::GetOracleSampleAt { lookup_timestamp };
+        let error = w.query_error(&w.pair, &msg);
+        assert!(error.contains("too old"), "{error}");
+    };
+    let check = |w: &World| {
+        for time in [start - 1, swapped, swapped - 1, start - 50_000, 1, 0] {
+            too_old(w, time);
+        }
+        assert_eq!(parameters(w).first_timestamp, start);
+    };
+    check(&w);
+    assert_eq!(sample_at(&w, start), (0, 0, 0));
+
+    // in the same second
+    w.swap(&bob, true, 1_000).unwrap();
+    check(&w);
+
+    w.advance_time(500);
+    assert_eq!(sample_at(&w, now(&w)).0, active_id as u64 * 500);
+    w.swap(&bob, true, 1_000).unwrap();
+    check(&w);
+    assert_eq!(sample_at(&w, now(&w)).0, active_id as u64 * 500);
+    assert_eq!(sample_at(&w, start + 100).0, active_id as u64 * 100);
+
+    // more space does not start it again
+    grow(&mut w, 20);
+    check(&w);
+}
+
 /// The average price of a period is what a user of the oracle wants to know.
 #[test]
 fn the_oracle_gives_the_average_price() {
     let mut w = world();
-    let mut history = History::new();
+    let mut history = History::new(now(&w));
     grow(&mut w, 10);
     swap(&mut w, &mut history, true, 1_000);
     let start = now(&w);
@@ -172,6 +218,35 @@ fn the_oracle_gives_the_average_price() {
     assert_eq!(sample_at(&w, end + 1), (0, 0, 0));
 }
 
+/// The volatility falls in two steps, even if nobody swaps.
+#[test]
+fn the_oracle_knows_the_volatility_since_the_last_swap() {
+    let mut w = world();
+    grow(&mut w, 10);
+    w.advance_time(200);
+    w.swap(&addr("bob"), true, 450_000_000).unwrap();
+    let (swapped, before) = (now(&w), sample_at(&w, now(&w)).1);
+    let high = volatility(&w) as u64;
+    assert_eq!(high, (ID_ONE - w.active_id()) as u64 * 10_000);
+    assert!(high >= 20_000, "{high}");
+
+    w.advance_time(10_000);
+    let (filter, decay) = (DEFAULT_FILTER_PERIOD as u64, DEFAULT_DECAY_PERIOD as u64);
+    let reduced = high * DEFAULT_REDUCTION_FACTOR as u64 / 10_000;
+    for (seconds, expected) in [
+        (0, 0),
+        (1, high),
+        (filter - 1, high),
+        (filter, reduced),
+        (decay - 1, reduced),
+        (decay, 0),
+        (10_000, 0),
+    ] {
+        let sample = sample_at(&w, swapped + seconds).1;
+        assert_eq!(sample - before, expected * seconds, "after {seconds}");
+    }
+}
+
 /// Random swaps at random times, in an oracle that sometimes grows.
 #[test]
 fn the_oracle_remembers_what_happened() {
@@ -179,7 +254,7 @@ fn the_oracle_remembers_what_happened() {
     for seed in 0..24 {
         let mut rng = StdRng::seed_from_u64(seed);
         let mut w = world();
-        let mut history = History::new();
+        let mut history = History::new(now(&w));
         let mut length = rng.gen_range(1..5);
         grow(&mut w, length);
 
@@ -197,23 +272,18 @@ fn the_oracle_remembers_what_happened() {
             let last = history.last();
             assert_eq!(oracle.size, length);
             assert_eq!(oracle.last_updated, last.updated);
-            if last.updated == 0 {
-                continue; // no swap yet
-            }
 
             // the contract still has the newest samples
             let kept = oracle.active_size as usize;
             assert!(kept <= length as usize && kept <= history.0.len());
             let first = history.0[history.0.len() - kept];
             assert_eq!(oracle.first_timestamp, first.updated, "seed {seed}");
-            if first.updated > 0 {
-                overwritten += 1;
-                let msg = QueryMsg::GetOracleSampleAt {
-                    lookup_timestamp: first.updated - 1,
-                };
-                let error = w.query_error(&w.pair, &msg);
-                assert!(error.contains("too old"), "{error}");
-            }
+            overwritten += (kept < history.0.len()) as u32;
+            let msg = QueryMsg::GetOracleSampleAt {
+                lookup_timestamp: first.updated - 1,
+            };
+            let error = w.query_error(&w.pair, &msg);
+            assert!(error.contains("too old"), "{error}");
 
             // and answers for every moment since then
             let times = [first.updated, last.updated, now(&w)].into_iter();

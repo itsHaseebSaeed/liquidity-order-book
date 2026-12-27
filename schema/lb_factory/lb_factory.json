@@ -473,6 +473,38 @@
         "additionalProperties": false
       },
       {
+        "description": "Tells a pair that the code of a token was replaced (`MsgMigrateContract`). Every message and query carries the code hash of its target, so until then the pair cannot use the token, and nobody can withdraw it.\n\nSend the tokens with their current code hashes. If one of them is a quote asset, remove it and add it again as well, for the pairs that are created later.",
+        "type": "object",
+        "required": [
+          "update_code_hashes_on_pair"
+        ],
+        "properties": {
+          "update_code_hashes_on_pair": {
+            "type": "object",
+            "required": [
+              "bin_step",
+              "token_x",
+              "token_y"
+            ],
+            "properties": {
+              "bin_step": {
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0.0
+              },
+              "token_x": {
+                "$ref": "#/definitions/TokenType"
+              },
+              "token_y": {
+                "$ref": "#/definitions/TokenType"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      {
         "type": "object",
         "required": [
           "set_contract_status"

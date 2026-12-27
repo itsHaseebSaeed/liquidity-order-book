@@ -1,6 +1,6 @@
 //! Every message and query of the factory: when it works, who may use it, and what it refuses.
 
-use crate::{compat, harness::*};
+use crate::{compat, harness::*, spy};
 use cosmwasm_std::{Addr, ContractInfo};
 use liquidity_book::{
     core::TokenType,
@@ -41,6 +41,14 @@ fn set_fees_msg(token_x: &ContractInfo, token_y: &ContractInfo, p: [u64; 9]) -> 
         variable_fee_control: p[5] as u32,
         protocol_share: p[6] as u16,
         max_volatility_accumulator: p[7] as u32,
+    }
+}
+
+fn update_hashes_msg(token_x: &ContractInfo, token_y: &ContractInfo) -> ExecuteMsg {
+    ExecuteMsg::UpdateCodeHashesOnPair {
+        token_x: token(token_x),
+        token_y: token(token_y),
+        bin_step: 10,
     }
 }
 
@@ -125,6 +133,7 @@ fn only_the_owner_can_change_settings() {
         ExecuteMsg::AddQuoteAsset { asset: token(&x) },
         ExecuteMsg::RemoveQuoteAsset { asset: token(&x) },
         ExecuteMsg::ForceDecay { pair: lb_pair },
+        update_hashes_msg(&x, &y),
         ExecuteMsg::SetContractStatus {
             contract_status: ContractStatus::FreezeAll,
         },
@@ -726,4 +735,133 @@ fn bad_hooks_parameters_are_refused() {
     w.exec_factory(&admin, &set(&y, &good)).unwrap();
     assert_fails(w.exec_factory(&admin, &set(&y, &good)), "are the same");
     w.exec_factory(&admin, &remove).unwrap();
+}
+
+#[test]
+fn a_fee_of_exactly_ten_percent_is_allowed() {
+    let mut w = World::without_pair();
+    let (admin, x, y) = (w.admin.clone(), w.token_x.clone(), w.token_y.clone());
+    let with_base_factor = |base_factor| [200, base_factor, 30, 600, 5_000, 0, 1_000, 350_000, 0];
+    let (highest, too_high) = (with_base_factor(50_000), with_base_factor(50_001));
+
+    w.exec_factory(&admin, &set_preset_msg(highest)).unwrap();
+    w.pair = w.create_pair(&x, &y, ID_ONE, 200).unwrap();
+    w.exec_factory(&admin, &set_fees_msg(&x, &y, highest))
+        .unwrap();
+    for msg in [set_preset_msg(too_high), set_fees_msg(&x, &y, too_high)] {
+        assert_fails(w.exec_factory(&admin, &msg), "Max total fee exceeded");
+    }
+
+    let alice = addr("alice");
+    w.deposit(
+        &alice,
+        &alice,
+        10_000,
+        10_000,
+        vec![config(ID_ONE, 100, 100)],
+    )
+    .unwrap();
+    let res = w.swap(&addr("bob"), true, 1_000).unwrap();
+    let bytes: [u8; 32] = res.data.unwrap().as_slice().try_into().unwrap();
+    assert_eq!(decode(&bytes), (0, 900));
+}
+
+/// A label can only be used once on the whole chain. If people knew the label of the next pair,
+/// they could take it with a contract of their own, and nobody could create that pair.
+#[test]
+fn the_label_of_a_new_pair_cannot_be_guessed() {
+    let mut w = World::without_pair();
+    let (x, y) = (w.token_x.clone(), w.token_y.clone());
+    w.set_preset(25, false).unwrap();
+    let labels = [(10, 7), (25, 8)].map(|(bin_step, random)| {
+        w.app
+            .update_block(|block| block.random = Some(vec![random; 32].into()));
+        let pair = w.create_pair(&x, &y, ID_ONE, bin_step).unwrap();
+        w.app.contract_data(&pair.address).unwrap().label
+    });
+    let start = format!("{}-{}-25-pair-", x.address, y.address);
+    assert!(labels[1].starts_with(&start), "{}", labels[1]);
+    assert_ne!(labels[0].replacen("-10-pair-", "-25-pair-", 1), labels[1]);
+    assert!(labels[1].len() <= 512, "too long for the chain");
+}
+
+// ---- tokens with new code ----
+
+fn code_hashes(w: &World) -> (TokenType, TokenType) {
+    let x: lb_pair::TokenXResponse = w.query_pair(&lb_pair::QueryMsg::GetTokenX {});
+    let y: lb_pair::TokenYResponse = w.query_pair(&lb_pair::QueryMsg::GetTokenY {});
+    (x.token_x, y.token_y)
+}
+
+/// The simulated chain does not check code hashes. The real one refuses a wrong one, and then
+/// nobody could withdraw the token.
+#[test]
+fn a_pair_can_follow_a_token_to_its_new_code() {
+    let mut w = World::new();
+    let (admin, alice) = (w.admin.clone(), addr("alice"));
+    w.deposit(&alice, &alice, 1_000, 1_000, spread(ID_ONE, 1))
+        .unwrap();
+    // also in an emergency
+    let freeze = lb_pair::ExecuteMsg::SetContractStatus {
+        contract_status: lb_pair::ContractStatus::FreezeAll,
+    };
+    w.exec_pair(&admin, &freeze).unwrap();
+
+    let (mut x, mut y, z) = (w.token_x.clone(), w.token_y.clone(), w.token_z.clone());
+    y.code_hash = "new y".into();
+    let res = w.exec_factory(&admin, &update_hashes_msg(&x, &y)).unwrap();
+    assert_eq!(code_hashes(&w), (token(&x), token(&y)));
+    let changed = event_attributes(&res, "code_hash_updated", "token");
+    assert_eq!(changed, [y.address.to_string()], "x did not change");
+
+    // in the other order, and both at once
+    (x.code_hash, y.code_hash) = ("new x".into(), "newer y".into());
+    w.exec_factory(&admin, &update_hashes_msg(&y, &x)).unwrap();
+    assert_eq!(code_hashes(&w), (token(&x), token(&y)));
+
+    // the router asks the factory for the code hashes
+    let info = w.pair_info(&x, &y, 10).unwrap();
+    assert_eq!(info.lb_pair.token_x, token(&x));
+    assert_eq!(info.lb_pair.token_y, token(&y));
+    assert_eq!(info.lb_pair.contract, w.pair);
+    let query = QueryMsg::GetLbPairAtIndex { index: 0 };
+    let first: LbPairAtIndexResponse = w.query_factory(&query).unwrap();
+    assert_eq!(first.lb_pair, info.lb_pair);
+
+    // other tokens are other pairs
+    assert_fails(
+        w.exec_factory(&admin, &update_hashes_msg(&x, &z)),
+        "does not exist",
+    );
+    let native = ExecuteMsg::UpdateCodeHashesOnPair {
+        token_x: token(&x),
+        token_y: TokenType::NativeToken {
+            denom: y.address.to_string(),
+        },
+        bin_step: 10,
+    };
+    assert_fails(w.exec_factory(&admin, &native), "Only SNIP-20 tokens");
+    assert_eq!(code_hashes(&w), (token(&x), token(&y)));
+}
+
+/// The new code hash is tried out. Here the token gives no answer at all.
+#[test]
+fn a_new_code_hash_must_work() {
+    let mut w = World::without_pair();
+    let (admin, mut broken, mut y) = (w.admin.clone(), spy::deploy(&mut w), w.token_y.clone());
+    w.pair = w.create_pair(&broken, &y, ID_ONE, 10).unwrap();
+
+    // a broken token does not stop the repair of the other one
+    y.code_hash = "new y".into();
+    w.exec_factory(&admin, &update_hashes_msg(&broken, &y))
+        .unwrap();
+    let before = code_hashes(&w);
+    assert_eq!(before, (token(&broken), token(&y)));
+
+    broken.code_hash = "new".into();
+    w.exec_factory(&admin, &update_hashes_msg(&broken, &y))
+        .expect_err("nobody has tried the new code hash");
+    assert_eq!(code_hashes(&w), before);
+    let info = w.pair_info(&broken, &y, 10).unwrap();
+    assert_eq!((info.lb_pair.token_x, info.lb_pair.token_y), before);
 }

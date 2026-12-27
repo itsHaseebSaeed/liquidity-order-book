@@ -38,9 +38,11 @@ pub fn get_lb_pair_at_index(deps: Deps, index: u32) -> Result<LbPairAtIndexRespo
         return Err(Error::IndexOutOfBounds { index });
     }
 
-    Ok(LbPairAtIndexResponse {
-        lb_pair: pairs.get_at(deps.storage, index)?,
-    })
+    // the list still has the first code hashes of the tokens
+    let lb_pair = pairs.get_at(deps.storage, index)?;
+    let lb_pair = get_lb_pair(deps, &lb_pair.token_x, &lb_pair.token_y, lb_pair.bin_step)?.lb_pair;
+
+    Ok(LbPairAtIndexResponse { lb_pair })
 }
 
 /// Returns the number of quote assets whitelisted.

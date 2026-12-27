@@ -2,7 +2,7 @@ use crate::{
     helper::*,
     lb_token::{DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE},
     state::*,
-    Result,
+    Error, Result,
 };
 use cosmwasm_std::{Deps, Env, Uint128, Uint256};
 use ethnum::U256;
@@ -113,8 +113,9 @@ pub fn get_all_bins(
     page_size: Option<u32>,
     id: Option<u32>,
 ) -> AllBinsResponse {
-    let page_size = page_size.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE) as usize;
-    let skip = page.unwrap_or(0) as usize * page_size;
+    let page_size = page_size.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
+    // `usize` is as small as `u32` on the chain
+    let skip = page.unwrap_or(0).saturating_mul(page_size) as usize;
 
     // `false` looks for the next bin with a higher id
     let next = |id: &u32| Some(next_non_empty_bin(deps.storage, false, *id)).filter(is_bin);
@@ -123,7 +124,7 @@ pub fn get_all_bins(
 
     let reserves: Vec<BinResponse> = ids
         .by_ref()
-        .take(page_size)
+        .take(page_size as usize)
         .map(|id| get_bin(deps, id))
         .collect();
     let has_more = ids.next().is_some();
@@ -142,10 +143,19 @@ pub fn get_all_bins(
 ///
 /// The next non-empty bin is the bin with a lower (if swap_for_y is true) or higher (if swap_for_y is false)
 /// id that has a non-zero reserve of token X or Y.
-pub fn get_next_non_empty_bin(deps: Deps, swap_for_y: bool, id: u32) -> NextNonEmptyBinResponse {
-    NextNonEmptyBinResponse {
-        next_id: next_non_empty_bin(deps.storage, swap_for_y, id),
+pub fn get_next_non_empty_bin(
+    deps: Deps,
+    swap_for_y: bool,
+    id: u32,
+) -> Result<NextNonEmptyBinResponse> {
+    // the tree only looks at the lowest 24 bits
+    if id > U24::MAX {
+        return Err(Error::InvalidInput);
     }
+
+    Ok(NextNonEmptyBinResponse {
+        next_id: next_non_empty_bin(deps.storage, swap_for_y, id),
+    })
 }
 
 /// The tree of bins answers with the lowest or the highest id if there are no more bins.

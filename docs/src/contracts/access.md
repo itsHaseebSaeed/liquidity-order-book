@@ -10,7 +10,7 @@ Every message that changes something, and who is allowed to send it. Contracts h
 | `burn`, `batch_transfer_from` | the owner of the shares, and spenders approved by them |
 | `approve_for_all`, `create_viewing_key`, `set_viewing_key`, `revoke_permit` | everybody, for their own account |
 | `collect_protocol_fees` | the fee recipient, who also gets the fees |
-| `set_static_fee_parameters`, `set_hooks_parameters`, `force_decay` | the factory |
+| `set_static_fee_parameters`, `set_hooks_parameters`, `force_decay`, `update_code_hashes` | the factory |
 | `set_contract_status` | the owner of the factory |
 | creating a pair | the factory |
 

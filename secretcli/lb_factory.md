@@ -183,6 +183,28 @@ secretcli tx compute execute secret1foobar '{
 }'
 ```
 
+### update_code_hashes_on_pair
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "update_code_hashes_on_pair": {
+    "token_x": {
+      "custom_token": {
+        "contract_addr": "secret1...foobar",
+        "token_code_hash": "0123456789ABCDEF"
+      }
+    },
+    "token_y": {
+      "custom_token": {
+        "contract_addr": "secret1...foobar",
+        "token_code_hash": "0123456789ABCDEF"
+      }
+    },
+    "bin_step": 100
+  }
+}'
+```
+
 ### set_contract_status
 
 ```sh

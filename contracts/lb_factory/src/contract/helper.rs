@@ -1,11 +1,12 @@
 use super::{LB_PAIRS_INFO, MIN_BIN_STEP, OFFSET_IS_PRESET_OPEN, OWNER};
 use crate::{Error, Result};
-use cosmwasm_std::{Addr, Deps};
+use cosmwasm_std::{Addr, Deps, Env};
 use liquidity_book::{
     core::TokenType,
     interfaces::lb_factory::{LbPairInformation, StaticFeeParameters},
     libraries::{constants::MAX_FEE, Encoded, PairParameters},
 };
+use secret_toolkit::crypto::ContractPrng;
 
 pub fn only_owner(deps: Deps, sender: &Addr) -> Result<()> {
     if OWNER.load(deps.storage)? != *sender {
@@ -93,4 +94,17 @@ pub fn sorted_keys(token_a: &TokenType, token_b: &TokenType) -> (String, String)
     } else {
         (key_b, key_a)
     }
+}
+
+/// The last part of the label of a new pair.
+///
+/// The chain uses a label only once. Somebody who can guess it can block the pair, by giving the
+/// label to a contract of their own.
+pub fn random_suffix(env: &Env) -> Result<String> {
+    let random = env.block.random.as_ref().ok_or(Error::MissingRandomness)?;
+    let bytes = ContractPrng::new(random.as_slice(), b"pair_label").rand_bytes();
+    let number = bytes[..8]
+        .iter()
+        .fold(0, |number, byte| (number << 8) | u64::from(*byte));
+    Ok(format!("{number:016x}"))
 }

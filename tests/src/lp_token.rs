@@ -288,6 +288,34 @@ fn the_pair_can_choose_a_viewing_key() {
     assert_refused(ask(&w, &first));
 }
 
+/// The sender, the text that they choose and the time are not secret.
+#[test]
+fn a_new_viewing_key_cannot_be_guessed() {
+    let mut w = World::without_pair();
+    let (x, y) = (w.token_x.clone(), w.token_y.clone());
+    w.set_preset(25, false).unwrap();
+
+    let pairs = [(10, 7), (25, 8)].map(|(bin_step, random)| {
+        w.app
+            .update_block(|block| block.random = Some(vec![random; 32].into()));
+        w.create_pair(&x, &y, ID_ONE, bin_step).unwrap()
+    });
+    // both keys are made in the same block
+    let keys = pairs.map(|pair| {
+        let msg = ExecuteMsg::CreateViewingKey {
+            entropy: "entropy".into(),
+            padding: None,
+        };
+        let res = w.exec(&addr("alice"), &pair, &msg).unwrap();
+        let ExecuteAnswer::CreateViewingKey { key } = data(&res);
+        key
+    });
+    assert_ne!(
+        keys[0], keys[1],
+        "the secret of the pair makes no difference"
+    );
+}
+
 #[test]
 fn balances_can_be_listed() {
     let mut w = world();

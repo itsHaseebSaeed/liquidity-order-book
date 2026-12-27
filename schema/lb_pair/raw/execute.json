@@ -244,6 +244,36 @@
       "additionalProperties": false
     },
     {
+      "description": "Replaces the code hashes of the tokens and of the factory. Their addresses never change.",
+      "type": "object",
+      "required": [
+        "update_code_hashes"
+      ],
+      "properties": {
+        "update_code_hashes": {
+          "type": "object",
+          "required": [
+            "factory_code_hash",
+            "token_x_code_hash",
+            "token_y_code_hash"
+          ],
+          "properties": {
+            "factory_code_hash": {
+              "type": "string"
+            },
+            "token_x_code_hash": {
+              "type": "string"
+            },
+            "token_y_code_hash": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
       "type": "object",
       "required": [
         "batch_transfer_from"

@@ -227,7 +227,7 @@ pub trait LbPairEventExt {
 
     fn oracle_length_increased(sender: &Addr, oracle_length: u16) -> Event {
         Event::new("oracle_length_increased")
-            .add_attribute_plaintext("sender", sender)
+            .add_attribute("sender", sender)
             .add_attribute_plaintext("oracle_length", oracle_length.to_string())
     }
 
@@ -236,6 +236,12 @@ pub trait LbPairEventExt {
             .add_attribute_plaintext("sender", sender)
             .add_attribute_plaintext("id_reference", id_reference.to_string())
             .add_attribute_plaintext("volatility_reference", volatility_reference.to_string())
+    }
+
+    fn code_hash_updated(token: &ContractInfo) -> Event {
+        Event::new("code_hash_updated")
+            .add_attribute_plaintext("token", &token.address)
+            .add_attribute_plaintext("code_hash", &token.code_hash)
     }
 }
 
@@ -286,6 +292,12 @@ pub enum ExecuteMsg {
         on_hooks_set_data: Option<Binary>,
     },
     ForceDecay {},
+    /// Replaces the code hashes of the tokens and of the factory. Their addresses never change.
+    UpdateCodeHashes {
+        token_x_code_hash: String,
+        token_y_code_hash: String,
+        factory_code_hash: String,
+    },
 
     // lb-token
     BatchTransferFrom {

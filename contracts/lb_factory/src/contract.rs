@@ -146,6 +146,11 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
         ExecuteMsg::ForceDecay { pair } => force_decay(deps, pair),
 
         // not in joe-v2
+        ExecuteMsg::UpdateCodeHashesOnPair {
+            token_x,
+            token_y,
+            bin_step,
+        } => update_code_hashes_on_pair(deps, env, token_x, token_y, bin_step),
         ExecuteMsg::SetContractStatus { contract_status } => {
             set_contract_status(deps, contract_status)
         }

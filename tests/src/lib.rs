@@ -3,6 +3,7 @@
 mod attacker;
 mod compat;
 mod harness;
+mod spy;
 mod tokens;
 
 mod exploits;

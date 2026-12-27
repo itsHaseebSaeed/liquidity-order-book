@@ -165,7 +165,7 @@ impl TreeUint24 {
         Ok(false)
     }
 
-    /// Finds the first `id` in the tree that is less than or equal to the given `id`.
+    /// Finds the closest `id` in the tree that is lower than the given `id`.
     ///
     /// Returns the found `id`, or `U24::MAX` if there is no such `id` in the tree.
     pub fn find_first_right(&self, storage: &dyn Storage, id: u32) -> u32 {
@@ -238,7 +238,7 @@ impl TreeUint24 {
         U24::MAX
     }
 
-    /// Finds the first `id` in the tree that is greater than or equal to the given `id`.
+    /// Finds the closest `id` in the tree that is higher than the given `id`.
     ///
     /// Returns the found `id`, or `0` if there is no such `id` in the tree.
     pub fn find_first_left(&self, storage: &dyn Storage, id: u32) -> u32 {

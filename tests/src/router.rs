@@ -4,6 +4,7 @@ use crate::{
     attacker::{self, Call},
     compat,
     harness::*,
+    spy,
 };
 use cosmwasm_std::{to_binary, ContractInfo, Uint128, Uint256, Uint64};
 use liquidity_book::{
@@ -876,54 +877,6 @@ fn the_query_helpers_give_the_same_answers() {
     assert_eq!(ours.unwrap().amount_in, theirs.amount_in);
 }
 
-/// A contract that pretends to be a token, and writes down the viewing keys that it is given.
-mod spy {
-    use crate::harness::{wrap, World};
-    use cosmwasm_schema::cw_serde;
-    use cosmwasm_std::{
-        to_binary, Binary, ContractInfo, Deps, DepsMut, Empty, Env, MessageInfo, Response,
-        StdResult,
-    };
-    use secret_toolkit::storage::Item;
-    use shade_protocol::{multi_test::Executor, snip20};
-
-    static KEY: Item<String> = Item::new(b"key");
-
-    #[cw_serde]
-    pub enum SpyQuery {
-        Key {},
-    }
-
-    fn instantiate(_: DepsMut, _: Env, _: MessageInfo, _: Empty) -> StdResult<Response> {
-        Ok(Response::new())
-    }
-
-    fn execute(
-        deps: DepsMut,
-        _: Env,
-        _: MessageInfo,
-        msg: snip20::ExecuteMsg,
-    ) -> StdResult<Response> {
-        if let snip20::ExecuteMsg::SetViewingKey { key, .. } = msg {
-            KEY.save(deps.storage, &key)?;
-        }
-        Ok(Response::new())
-    }
-
-    fn query(deps: Deps, _: Env, _: SpyQuery) -> StdResult<Binary> {
-        to_binary(&KEY.load(deps.storage)?)
-    }
-
-    pub fn deploy(w: &mut World) -> ContractInfo {
-        let code = w
-            .app
-            .store_code(Box::new(wrap(execute, instantiate, query)));
-        w.app
-            .instantiate_contract(code, w.admin.clone(), &Empty {}, &[], "spy", None)
-            .unwrap()
-    }
-}
-
 #[test]
 fn a_false_token_cannot_read_other_balances_of_the_router() {
     let mut w = world();
@@ -937,7 +890,7 @@ fn a_false_token_cannot_read_other_balances_of_the_router() {
                 code_hash: spy.code_hash.clone(),
             };
             w.exec_router(&addr("mallory"), &register).unwrap();
-            w.query(spy, &spy::SpyQuery::Key {}).unwrap()
+            spy::key(&w, spy)
         })
         .collect();
     assert_eq!(keys[0], keys[2]);

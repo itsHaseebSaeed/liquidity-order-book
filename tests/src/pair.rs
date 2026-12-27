@@ -1,9 +1,9 @@
 //! Every message of the pair, apart from the ones about its liquidity tokens.
 
-use crate::{attacker, compat, harness::*};
+use crate::{attacker, compat, harness::*, spy};
 use cosmwasm_std::{Addr, Uint128, Uint256};
 use liquidity_book::{
-    interfaces::lb_pair::*,
+    interfaces::{lb_factory, lb_pair::*},
     libraries::{Bytes32, LiquidityConfigurations},
 };
 
@@ -46,6 +46,18 @@ fn world() -> World {
 fn raw_amounts(res: &shade_protocol::multi_test::AppResponse) -> (u128, u128) {
     let bytes: Bytes32 = res.data.as_ref().unwrap().as_slice().try_into().unwrap();
     decode(&bytes)
+}
+
+/// The fees of all bins, as the events tell them.
+fn swap_fees(res: &shade_protocol::multi_test::AppResponse) -> u128 {
+    let fees = event_attributes(res, "swap", "total_fees");
+    fees.iter()
+        .map(|fee| {
+            let bytes = cosmwasm_std::Binary::from_base64(fee).unwrap();
+            let (x, y) = decode(&bytes.as_slice().try_into().unwrap());
+            x + y
+        })
+        .sum()
 }
 
 // ---- swap ----
@@ -175,8 +187,10 @@ fn quotes_match_real_swaps() {
             swap_for_y,
         });
         assert_eq!(quote.amount_in_left.u128(), 0);
-        let (out_x, out_y) = raw_amounts(&w.swap(&bob, swap_for_y, amount).unwrap());
+        let res = w.swap(&bob, swap_for_y, amount).unwrap();
+        let (out_x, out_y) = raw_amounts(&res);
         assert_eq!(out_x + out_y, quote.amount_out.u128());
+        assert_eq!(swap_fees(&res), quote.fee.u128());
 
         // paying what the other quote asks for gives at least that amount
         let mut w = world();
@@ -185,8 +199,11 @@ fn quotes_match_real_swaps() {
             swap_for_y,
         });
         assert_eq!(quote.amount_out_left.u128(), 0);
-        let (out_x, out_y) =
-            raw_amounts(&w.swap(&bob, swap_for_y, quote.amount_in.u128()).unwrap());
+        let res = w.swap(&bob, swap_for_y, quote.amount_in.u128()).unwrap();
+        let (out_x, out_y) = raw_amounts(&res);
+        // the fee of the last bin is calculated the other way round
+        let fee = quote.fee.u128();
+        assert!(fee > 0 && swap_fees(&res).abs_diff(fee) <= 1, "{fee}");
         assert!(
             out_x + out_y >= amount,
             "asked for {amount}, got {}",
@@ -507,6 +524,11 @@ fn only_the_factory_can_configure_a_pair() {
             on_hooks_set_data: None,
         },
         ExecuteMsg::ForceDecay {},
+        ExecuteMsg::UpdateCodeHashes {
+            token_x_code_hash: "x".into(),
+            token_y_code_hash: "y".into(),
+            factory_code_hash: "factory".into(),
+        },
     ];
     for msg in &messages {
         // not even its owner, who has to go through the factory
@@ -788,4 +810,134 @@ fn nobody_can_pay_with_the_tokens_of_others() {
     attacker::run(&mut w, &attacker, calls).unwrap();
     let y = w.token_y.clone();
     assert_eq!(w.balance(&attacker.address, &y), 999_500);
+}
+
+/// Somebody can withdraw all shares but one, and then raise the price of that share with the fees
+/// of small swaps. Whoever deposits less than one share is worth must not pay for nothing.
+#[test]
+fn a_deposit_that_is_too_small_for_a_share_is_refused() {
+    let mut refused = vec![];
+    for amount in 1..100 {
+        let mut w = World::without_pair();
+        let (alice, bob) = (addr("alice"), addr("bob"));
+        let (x, y) = (w.token_x.clone(), w.token_y.clone());
+        // a fee of 10%, so that small amounts pay one too
+        let preset = lb_factory::ExecuteMsg::SetPreset {
+            bin_step: 200,
+            base_factor: 50_000,
+            filter_period: 30,
+            decay_period: 600,
+            reduction_factor: 5_000,
+            variable_fee_control: 0,
+            protocol_share: 0,
+            max_volatility_accumulator: 350_000,
+            is_open: false,
+        };
+        w.exec_factory(&w.admin.clone(), &preset).unwrap();
+        w.pair = w.create_pair(&x, &y, ID_ONE, 200).unwrap();
+
+        w.deposit(&alice, &alice, 0, 1_000, vec![config(ID_ONE, 0, 100)])
+            .unwrap();
+        let shares = w.lp_balance(&alice, ID_ONE) - Uint256::from(1u8);
+        w.burn(&alice, &alice, &alice, vec![ID_ONE], vec![shares])
+            .unwrap();
+        assert_eq!(w.total_supply(ID_ONE), Uint256::from(1u8));
+
+        // the bin has only one token at a time, and every swap buys all of it
+        while w.bin(ID_ONE).0 < 50 {
+            let (reserve_x, reserve_y) = w.bin(ID_ONE);
+            let swap_for_y = reserve_x == 0;
+            let quote: SwapInResponse = w.query_pair(&QueryMsg::GetSwapIn {
+                amount_out: Uint128::new(reserve_x + reserve_y),
+                swap_for_y,
+            });
+            w.swap(&alice, swap_for_y, quote.amount_in.u128()).unwrap();
+        }
+        assert_eq!(w.bin(ID_ONE).1, 0);
+
+        let configs = vec![config(ID_ONE, 0, 100)];
+        match w.deposit(&bob, &bob, 0, amount, configs) {
+            Ok(_) => {
+                assert!(
+                    !w.lp_balance(&bob, ID_ONE).is_zero(),
+                    "{amount} for nothing"
+                );
+                w.assert_solvent([ID_ONE]);
+            }
+            Err(err) => {
+                assert!(root(err).contains("Zero Shares"), "{amount}");
+                refused.push((amount, w.bin(ID_ONE).0));
+            }
+        }
+    }
+    let (highest, share) = *refused.last().unwrap();
+    assert!(highest > share, "no deposit was refused because of its fee");
+}
+
+/// Whoever knows a viewing key of the pair can read all of its transfers.
+#[test]
+fn the_viewing_keys_of_the_pair_are_all_different() {
+    let mut w = World::without_pair();
+    let (first, second) = (spy::deploy(&mut w), spy::deploy(&mut w));
+    w.set_preset(25, false).unwrap();
+    let quote = lb_factory::ExecuteMsg::AddQuoteAsset {
+        asset: token(&second),
+    };
+    w.exec_factory(&w.admin.clone(), &quote).unwrap();
+
+    let mut keys = vec![];
+    for (bin_step, random) in [(10, 7), (25, 8)] {
+        w.app
+            .update_block(|block| block.random = Some(vec![random; 32].into()));
+        w.create_pair(&first, &second, ID_ONE, bin_step).unwrap();
+        keys.extend([spy::key(&w, &first), spy::key(&w, &second)]);
+    }
+    for (i, key) in keys.iter().enumerate() {
+        assert_eq!(key.len(), "api_key_".len() + 44, "not 32 bytes in base64");
+        assert!(!keys[..i].contains(key), "a key was used twice");
+    }
+}
+
+/// The tree of bins only looks at the lowest 24 bits, so it would answer for another bin.
+#[test]
+fn an_id_that_cannot_exist_has_no_next_bin() {
+    let w = world();
+    let max = (1 << 24) - 1;
+    for swap_for_y in [true, false] {
+        let next = |id| QueryMsg::GetNextNonEmptyBin { swap_for_y, id };
+        w.query_pair::<NextNonEmptyBinResponse>(&next(max));
+        for id in [max + 1, max + 1 + ID_ONE, u32::MAX] {
+            let error = w.query_error(&w.pair, &next(id));
+            assert!(error.contains("Invalid input"), "{error}");
+        }
+    }
+}
+
+/// A user of the oracle may be a contract that acts for somebody.
+#[test]
+fn events_do_not_tell_who_the_user_is() {
+    let mut w = world();
+    let bob = addr("bob");
+    let grow = ExecuteMsg::IncreaseOracleLength { new_length: 5 };
+    let mut events = w.exec_pair(&bob, &grow).unwrap().events;
+    events.extend(w.swap(&bob, true, 1_000).unwrap().events);
+    events.extend(
+        w.deposit(&bob, &bob, 1_000, 1_000, spread(ID_ONE, 1))
+            .unwrap()
+            .events,
+    );
+    let shares = w.lp_balance(&bob, ID_ONE);
+    let burn = w.burn(&bob, &bob, &bob, vec![ID_ONE], vec![shares]);
+    events.extend(burn.unwrap().events);
+
+    let mut secret = 0;
+    for event in events.iter().filter(|event| event.ty.starts_with("wasm-")) {
+        for attribute in &event.attributes {
+            if attribute.value.contains("bob") {
+                assert!(attribute.encrypted, "{}: {}", event.ty, attribute.key);
+                secret += 1;
+            }
+        }
+    }
+    assert!(secret >= 4, "{secret}");
 }
