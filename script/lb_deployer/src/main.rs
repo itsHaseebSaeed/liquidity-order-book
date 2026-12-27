@@ -466,7 +466,7 @@ async fn main() -> Result<()> {
     let pair_code_hash = created_lb_pair.contract.code_hash.as_str();
 
     // WARN: It's going to cost ~15 full blocks to increase the oracle to full length (65535)!
-    let increase_length_msg = &lb_pair::ExecuteMsg::IncreaseOracleLength { new_length: 4400 };
+    let increase_length_msg = &lb_pair::ExecuteMsg::IncreaseOracleLength { new_length: 4000 };
 
     info!("Increasing Oracle length...",);
     let response = execute(pair_address, pair_code_hash, increase_length_msg, 5_000_000).await?;

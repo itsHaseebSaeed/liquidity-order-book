@@ -26,8 +26,23 @@ The older tests choose random amounts and print a line like `LB_TEST_SEED=123` w
 
 ## What the simulated chain cannot show
 
-- Gas. Large deposits or swaps through many bins could cost too much on the real chain.
+- Gas.
 - Encryption, and who can read which log.
-- Replies that are nested in each other, exactly as the real chain orders them.
+- Replies that are nested in each other, and old token contracts (CosmWasm 0.10).
+- Code hashes: the simulator accepts wrong ones.
 
-These need a run on [LocalSecret](https://github.com/scrtlabs/LocalSecret); see [lb_deployer](../script/lb_deployer/README.md).
+[local_chain](../script/lb_deployer/src/bin/local_chain/main.rs) tests this on [LocalSecret](https://github.com/scrtlabs/LocalSecret), a real chain on your own computer, with the contracts in `./code`. Run it before every release:
+
+```sh
+make build
+make start-server # in another console
+make test-local
+```
+
+The enclave of the chain only runs on Intel processors. On a Mac with an Apple processor, Docker needs a virtual machine that emulates one, for example with [Colima](https://github.com/abiosoft/colima) (`brew install colima docker qemu lima-additional-guestagents`):
+
+```sh
+colima start --arch x86_64 --vm-type qemu --cpu-type max --cpu 6 --memory 8 --mount-type 9p
+```
+
+A client that reads errors should know that the chain puts the code hash of the calling contract (64 characters) in front of an error that comes from inside of a reply.
