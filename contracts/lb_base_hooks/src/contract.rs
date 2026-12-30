@@ -1,40 +1,32 @@
-#![allow(unused)]
-
 use crate::{execute::*, query::*, state::LB_PAIR, Error, Result};
 use cosmwasm_std::{
     entry_point, to_binary, Binary, ContractInfo, Deps, DepsMut, Env, MessageInfo, Response,
-    StdResult, Uint256,
 };
-use liquidity_book::{interfaces::lb_hooks::*, libraries::Bytes32};
-
-// TODO: hmmm
-pub fn only_trusted_caller(deps: Deps, env: Env, info: MessageInfo) -> Result<()> {
-    _check_trusted_caller(deps, env, info)
-}
-
-/// Checks that the caller is the trusted caller, otherwise reverts
-pub fn _check_trusted_caller(deps: Deps, env: Env, info: MessageInfo) -> Result<()> {
-    if let Some(lb_pair) = LB_PAIR.load(deps.storage)? {
-        if info.sender != lb_pair.address {
-            return Err(Error::InvalidCaller(info.sender));
-        }
-    }
-
-    Ok(())
-}
+use liquidity_book::interfaces::{lb_hooks::*, lb_pair::ILbPair};
 
 #[entry_point]
 pub fn instantiate(
-    _deps: DepsMut,
+    deps: DepsMut,
     _env: Env,
     _info: MessageInfo,
-    _msg: InstantiateMsg,
-) -> StdResult<Response> {
+    msg: InstantiateMsg,
+) -> Result<Response> {
+    let lb_pair = ContractInfo {
+        address: deps.api.addr_validate(msg.lb_pair.address.as_str())?,
+        code_hash: msg.lb_pair.code_hash,
+    };
+    LB_PAIR.save(deps.storage, &ILbPair(lb_pair))?;
+
     Ok(Response::new())
 }
 
 #[entry_point]
 pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> Result<Response> {
+    // Everything the hooks do depends on the pair telling the truth.
+    if info.sender != LB_PAIR.load(deps.storage)?.address {
+        return Err(Error::InvalidCaller(info.sender));
+    }
+
     match msg {
         ExecuteMsg::OnHooksSet {
             hooks_parameters,
@@ -52,17 +44,6 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> R
             swap_for_y,
             amounts_out,
         } => after_swap(deps, env, sender, to, swap_for_y, amounts_out),
-        ExecuteMsg::BeforeFlashLoan {
-            sender,
-            to,
-            amounts,
-        } => before_flash_loan(deps, env, sender, to, amounts),
-        ExecuteMsg::AfterFlashLoan {
-            sender,
-            to,
-            fees,
-            fees_received,
-        } => after_flash_loan(deps, env, sender, to, fees, fees_received),
         ExecuteMsg::BeforeMint {
             sender,
             to,

@@ -1,246 +1,172 @@
 use crate::{state::*, Error, Result};
-use cosmwasm_std::{Addr, ContractInfo, CosmosMsg, Deps, Env, QuerierWrapper, StdResult};
-use ethnum::U256;
+use cosmwasm_std::{Addr, Deps, Env, Response, Storage};
 use liquidity_book::{
     core::TokenType,
-    interfaces::lb_token,
-    libraries::{
-        math::{packed_u128_math::PackedUint128Math, uint256_to_u256::ConvertUint256},
-        Bytes32,
-    },
+    interfaces::lb_pair::{ExecuteMsg, ILbPair},
+    libraries::{constants::MAX_FEE, Bytes32, PackedUint128Math, PairParameters},
 };
-use secret_toolkit::snip20::{register_receive_msg, set_viewing_key_msg};
-use shade_protocol::snip20;
+use secret_toolkit::{crypto::ContractPrng, serialization::Json, storage::Item};
 
-// TODO: make a 'bin' type with these methods?
-
-pub fn _balance_of(
-    querier: QuerierWrapper,
-    env: Env,
-    token: &ContractInfo,
-    viewing_key: String,
-) -> u128 {
-    querier
-        .query_wasm_smart::<secret_toolkit::snip20::Balance>(
-            token.code_hash.clone(),
-            token.address.clone(),
-            &snip20::QueryMsg::Balance {
-                address: env.contract.address.to_string(),
-                key: viewing_key,
-            },
-        )
-        .map(|response| response.amount.u128())
-        .expect("issue querying the contract's snip20 balance")
+/// The tokens that are in the pair right now, as reported by the token contracts.
+pub fn query_balances(deps: Deps, env: &Env) -> Result<(u128, u128)> {
+    Ok((
+        query_balance(deps, env, &TOKEN_X, &VIEWING_KEY_X)?,
+        query_balance(deps, env, &TOKEN_Y, &VIEWING_KEY_Y)?,
+    ))
 }
 
-/// Transfers the encoded amounts to the recipient for both tokens.
+pub fn query_balance(
+    deps: Deps,
+    env: &Env,
+    token: &Item<TokenType, Json>,
+    viewing_key: &Item<String>,
+) -> Result<u128> {
+    let balance = token.load(deps.storage)?.query_balance(
+        deps,
+        env.contract.address.to_string(),
+        viewing_key.load(deps.storage)?,
+    )?;
+    Ok(balance.u128())
+}
+
+/// Transfers the encoded amounts to the recipient for both tokens, after the messages that are already
+/// in the response.
+///
+/// Two payments lock the pair. It ends the lock with a message to itself. A reply to the second
+/// payment would be simpler, but old token contracts break the replies of the contracts that called
+/// the pair.
 ///
 /// # Arguments
 ///
 /// * `amounts` - The amounts, encoded as follows:
 ///     * [0 - 128[: amount_x
 ///     * [128 - 256[: amount_y
-/// * `token_x` - The token X
-/// * `token_y` - The token Y
 /// * `recipient` - The recipient
-pub fn bin_transfer(
+pub fn pay_out(
+    storage: &mut dyn Storage,
+    env: &Env,
+    response: Response,
     amounts: Bytes32,
-    token_x: TokenType,
-    token_y: TokenType,
-    recipient: Addr,
-) -> Vec<CosmosMsg> {
+    recipient: &Addr,
+) -> Result<Response> {
     let (amount_x, amount_y) = amounts.decode();
 
-    let mut messages: Vec<CosmosMsg> = Vec::with_capacity(2);
+    let pay_x = TOKEN_X
+        .load(storage)?
+        .transfer(amount_x.into(), recipient)?;
+    let pay_y = TOKEN_Y
+        .load(storage)?
+        .transfer(amount_y.into(), recipient)?;
 
-    if let Some(msg) = token_x.transfer(amount_x.into(), recipient.clone()) {
-        messages.push(msg)
-    }
-
-    if let Some(msg) = token_y.transfer(amount_y.into(), recipient) {
-        messages.push(msg)
-    }
-
-    messages
-
-    // old version that returns an Option
-
-    // let mut messages: Vec<CosmosMsg> = Vec::new();
-    //
-    // let msgs_x = Self::transfer_x(amounts, token_x, recipient.clone());
-    //
-    // if let Some(msgs) = msgs_x {
-    //     messages.push(msgs);
-    // }
-    // let msgs_y = Self::transfer_y(amounts, token_y, recipient);
-    //
-    // if let Some(msgs) = msgs_y {
-    //     messages.push(msgs);
-    // }
-    //
-    // if !messages.is_empty() {
-    //     Some(messages)
-    // } else {
-    //     None
-    // }
-}
-
-/// Transfers the encoded amounts to the recipient, only for token X.
-///
-/// # Arguments
-///
-/// * `amounts` - The amounts, encoded as follows:
-///     * [0 - 128[: amount_x
-///     * [128 - 256[: empty
-/// * `token_x` - The token X
-/// * `recipient` - The recipient
-pub fn bin_transfer_x(amounts: Bytes32, token_x: TokenType, recipient: Addr) -> Option<CosmosMsg> {
-    let amount_x = amounts.decode_x();
-
-    token_x.transfer(amount_x.into(), recipient)
-
-    // Raw way to do it, but the TokenType::transfer method takes care of this stuff.
-    //
-    // if amount > 0 {
-    //     match token_x {
-    //         TokenType::CustomToken {
-    //             contract_addr,
-    //             token_code_hash,
-    //         } => {
-    //             let cosmos_msg = transfer_msg(
-    //                 recipient.to_string(),
-    //                 amount.into(),
-    //                 None,
-    //                 None,
-    //                 256,
-    //                 token_code_hash,
-    //                 contract_addr.to_string(),
-    //             )
-    //             .unwrap();
-    //
-    //             Some(cosmos_msg)
-    //         }
-    //
-    //         TokenType::NativeToken { denom } => Some(CosmosMsg::Bank(BankMsg::Send {
-    //             to_address: recipient.to_string(),
-    //             amount: vec![Coin { denom, amount }],
-    //         })),
-    //     }
-    // } else {
-    //     None
-    // }
-}
-
-/// Transfers the encoded amounts to the recipient, only for token Y.
-///
-/// # Arguments
-///
-/// * `amounts` - The amounts, encoded as follows:
-///     * [0 - 128[: empty
-///     * [128 - 256[: amount_y
-/// * `token_y` - The token Y
-/// * `recipient` - The recipient
-pub fn bin_transfer_y(amounts: Bytes32, token_y: TokenType, recipient: Addr) -> Option<CosmosMsg> {
-    let amount_y = amounts.decode_y();
-
-    token_y.transfer(amount_y.into(), recipient)
-}
-
-pub fn register_pair_token(
-    env: &Env,
-    messages: &mut Vec<CosmosMsg>,
-    token: &TokenType,
-    viewing_key: &str,
-) -> StdResult<()> {
-    if let TokenType::CustomToken {
-        contract_addr,
-        token_code_hash,
-        ..
-    } = token
-    {
-        messages.push(set_viewing_key_msg(
-            viewing_key.to_string(),
-            None,
-            1,
-            token_code_hash.to_string(),
-            contract_addr.clone().to_string(),
-        )?);
-        messages.push(register_receive_msg(
-            env.contract.code_hash.clone(),
-            None,
-            1,
-            token_code_hash.to_string(),
-            contract_addr.to_string(),
-        )?);
-    }
-
-    Ok(())
-}
-
-pub fn _get_total_supply(deps: Deps, id: u32) -> Result<U256> {
-    let lb_token = LB_TOKEN.load(deps.storage)?;
-
-    let msg = lb_token::QueryMsg::IdTotalBalance { id: id.to_string() };
-
-    let res = deps.querier.query_wasm_smart::<lb_token::QueryAnswer>(
-        lb_token.code_hash,
-        lb_token.address.to_string(),
-        &msg,
-    )?;
-
-    let total_supply = match res {
-        lb_token::QueryAnswer::IdTotalBalance { amount } => amount,
-        _ => return Err(Error::Generic("Wrong response for lb_token".to_string())),
+    let (Some(pay_x), Some(pay_y)) = (&pay_x, &pay_y) else {
+        return Ok(response.add_messages(pay_x).add_messages(pay_y));
     };
 
-    // TODO:
-    // let total_supply = TOTAL_SUPPLIES.get(deps.storage, &id).unwrap_or_default();
+    PENDING.save(storage, &Pending::Payout)?;
 
-    Ok(total_supply.uint256_to_u256())
-}
-
-pub fn query_token_symbol(deps: Deps, code_hash: String, address: Addr) -> Result<String> {
-    let msg = snip20::QueryMsg::TokenInfo {};
-
-    let res = deps.querier.query_wasm_smart::<snip20::QueryAnswer>(
-        code_hash,
-        address.to_string(),
-        &(&msg),
-    )?;
-
-    let symbol = match res {
-        snip20::QueryAnswer::TokenInfo { symbol, .. } => symbol,
-        _ => return Err(Error::Generic(format!("Token {} not valid", address))),
-    };
-
-    Ok(symbol)
+    Ok(response
+        .add_message(pay_x.clone())
+        .add_message(pay_y.clone())
+        .add_message(ILbPair(env.contract.clone()).execute(&ExecuteMsg::FinishPayout {})?))
 }
 
 /// Returns id of the next non-empty bin.
 ///
 /// # Arguments
-/// * `swap_for_y Whether the swap is for Y
+/// * `swap_for_y` - Whether the swap is for Y
 /// * `id` - The id of the bin
-pub fn _get_next_non_empty_bin(deps: Deps, swap_for_y: bool, id: u32) -> u32 {
+pub fn next_non_empty_bin(storage: &dyn Storage, swap_for_y: bool, id: u32) -> u32 {
     if swap_for_y {
-        TREE.find_first_right(deps.storage, id)
+        TREE.find_first_right(storage, id)
     } else {
-        TREE.find_first_left(deps.storage, id)
+        TREE.find_first_left(storage, id)
     }
 }
 
-pub fn only_factory(sender: &Addr, factory: &Addr) -> Result<()> {
-    if sender != factory {
+/// Checks that these static fee parameters are allowed: they cannot all be zero, and the fee cannot
+/// be more than 10% even if the volatility is at its maximum.
+pub fn validate_fee_parameters(parameters: &PairParameters, bin_step: u16) -> Result<()> {
+    if !parameters.has_static_fee_parameters() {
+        return Err(Error::InvalidStaticFeeParameters);
+    }
+    if parameters.get_max_total_fee(bin_step)? > MAX_FEE {
+        return Err(Error::MaxTotalFeeExceeded);
+    }
+    Ok(())
+}
+
+pub fn only_factory(deps: Deps, sender: &Addr) -> Result<()> {
+    if FACTORY.load(deps.storage)?.address != *sender {
         return Err(Error::OnlyFactory);
     }
-
     Ok(())
 }
 
-pub fn only_protocol_fee_recipient(sender: &Addr, recipient: &Addr) -> Result<()> {
-    if sender != recipient {
-        return Err(Error::OnlyProtocolFeeRecipient);
+pub fn only_factory_owner(deps: Deps, sender: &Addr) -> Result<()> {
+    if FACTORY.load(deps.storage)?.get_owner(deps.querier)? != *sender {
+        return Err(Error::OnlyFactoryOwner);
     }
-
     Ok(())
+}
+
+/// Checks that the recipient of tokens is a valid address, and not the pair itself. The pair would
+/// see those tokens as a payment by whoever calls it next.
+pub fn validate_recipient(deps: Deps, env: &Env, recipient: &str) -> Result<Addr> {
+    let recipient = deps.api.addr_validate(recipient)?;
+    if recipient == env.contract.address {
+        return Err(Error::InvalidRecipient);
+    }
+    Ok(recipient)
+}
+
+/// 32 bytes that nobody else can know, and that depend on `purpose`.
+///
+/// The chain derives the random number of a block separately for each contract.
+pub fn random_bytes(env: &Env, purpose: &[u8]) -> Result<[u8; 32]> {
+    let random = env.block.random.as_ref().ok_or(Error::MissingRandomness)?;
+    Ok(ContractPrng::new(random.as_slice(), purpose).rand_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmwasm_std::{
+        testing::{mock_dependencies, mock_env},
+        ReplyOn,
+    };
+
+    /// Old token contracts (CosmWasm 0.10) lose the way back to the router if they are asked for a
+    /// reply. Then the chain refuses the whole transaction. Only `make test-local` can show that.
+    #[test]
+    fn payments_do_not_ask_for_a_reply() {
+        let mut deps = mock_dependencies();
+        let token = |name: &str| TokenType::CustomToken {
+            contract_addr: Addr::unchecked(name),
+            token_code_hash: String::new(),
+        };
+        TOKEN_X.save(&mut deps.storage, &token("x")).unwrap();
+        TOKEN_Y.save(&mut deps.storage, &token("y")).unwrap();
+
+        for (x, y, messages) in [(1, 1, 3), (1, 0, 1), (0, 1, 1), (0, 0, 0)] {
+            let response = pay_out(
+                &mut deps.storage,
+                &mock_env(),
+                Response::new(),
+                Bytes32::encode(x, y),
+                &Addr::unchecked("alice"),
+            )
+            .unwrap();
+            assert_eq!(response.messages.len(), messages);
+            assert!(response
+                .messages
+                .iter()
+                .all(|message| message.reply_on == ReplyOn::Never));
+            // it is only locked between two payments
+            assert_eq!(
+                PENDING.may_load(&deps.storage).unwrap().is_some(),
+                messages == 3
+            );
+            PENDING.remove(&mut deps.storage);
+        }
+    }
 }

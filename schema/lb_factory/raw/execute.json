@@ -26,27 +26,6 @@
     {
       "type": "object",
       "required": [
-        "set_lb_token_implementation"
-      ],
-      "properties": {
-        "set_lb_token_implementation": {
-          "type": "object",
-          "required": [
-            "implementation"
-          ],
-          "properties": {
-            "implementation": {
-              "$ref": "#/definitions/Implementation"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "required": [
         "create_lb_pair"
       ],
       "properties": {
@@ -55,10 +34,8 @@
           "required": [
             "active_id",
             "bin_step",
-            "entropy",
             "token_x",
-            "token_y",
-            "viewing_key"
+            "token_y"
           ],
           "properties": {
             "active_id": {
@@ -71,17 +48,11 @@
               "format": "uint16",
               "minimum": 0.0
             },
-            "entropy": {
-              "type": "string"
-            },
             "token_x": {
               "$ref": "#/definitions/TokenType"
             },
             "token_y": {
               "$ref": "#/definitions/TokenType"
-            },
-            "viewing_key": {
-              "type": "string"
             }
           },
           "additionalProperties": false
@@ -319,15 +290,14 @@
     {
       "type": "object",
       "required": [
-        "set_l_b_hooks_parameters_on_pair"
+        "set_lb_hooks_parameters_on_pair"
       ],
       "properties": {
-        "set_l_b_hooks_parameters_on_pair": {
+        "set_lb_hooks_parameters_on_pair": {
           "type": "object",
           "required": [
             "bin_step",
             "hooks_parameters",
-            "on_hooks_set_data",
             "token_x",
             "token_y"
           ],
@@ -341,7 +311,14 @@
               "$ref": "#/definitions/HooksParameters"
             },
             "on_hooks_set_data": {
-              "$ref": "#/definitions/Binary"
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/Binary"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "token_x": {
               "$ref": "#/definitions/TokenType"
@@ -358,10 +335,10 @@
     {
       "type": "object",
       "required": [
-        "remove_l_b_hooks_on_pair"
+        "remove_lb_hooks_on_pair"
       ],
       "properties": {
-        "remove_l_b_hooks_on_pair": {
+        "remove_lb_hooks_on_pair": {
           "type": "object",
           "required": [
             "bin_step",
@@ -399,28 +376,7 @@
           ],
           "properties": {
             "fee_recipient": {
-              "$ref": "#/definitions/Addr"
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "required": [
-        "set_flash_loan_fee"
-      ],
-      "properties": {
-        "set_flash_loan_fee": {
-          "type": "object",
-          "required": [
-            "flash_loan_fee"
-          ],
-          "properties": {
-            "flash_loan_fee": {
-              "$ref": "#/definitions/Uint128"
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -490,6 +446,94 @@
         }
       },
       "additionalProperties": false
+    },
+    {
+      "description": "Tells a pair that the code of a token was replaced (`MsgMigrateContract`). Every message and query carries the code hash of its target, so until then the pair cannot use the token, and nobody can withdraw it.\n\nSend the tokens with their current code hashes. If one of them is a quote asset, remove it and add it again as well, for the pairs that are created later.",
+      "type": "object",
+      "required": [
+        "update_code_hashes_on_pair"
+      ],
+      "properties": {
+        "update_code_hashes_on_pair": {
+          "type": "object",
+          "required": [
+            "bin_step",
+            "token_x",
+            "token_y"
+          ],
+          "properties": {
+            "bin_step": {
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0.0
+            },
+            "token_x": {
+              "$ref": "#/definitions/TokenType"
+            },
+            "token_y": {
+              "$ref": "#/definitions/TokenType"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "set_contract_status"
+      ],
+      "properties": {
+        "set_contract_status": {
+          "type": "object",
+          "required": [
+            "contract_status"
+          ],
+          "properties": {
+            "contract_status": {
+              "$ref": "#/definitions/ContractStatus"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Offer the ownership to somebody else. The owner stays the owner until it is accepted.",
+      "type": "object",
+      "required": [
+        "transfer_ownership"
+      ],
+      "properties": {
+        "transfer_ownership": {
+          "type": "object",
+          "required": [
+            "new_owner"
+          ],
+          "properties": {
+            "new_owner": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "accept_ownership"
+      ],
+      "properties": {
+        "accept_ownership": {
+          "type": "object",
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     }
   ],
   "definitions": {
@@ -517,6 +561,24 @@
       },
       "additionalProperties": false
     },
+    "ContractStatus": {
+      "oneOf": [
+        {
+          "description": "Everything is possible.",
+          "type": "string",
+          "enum": [
+            "active"
+          ]
+        },
+        {
+          "description": "Nobody can create pairs. Pairs that exist are not affected: each has its own status.",
+          "type": "string",
+          "enum": [
+            "freeze_all"
+          ]
+        }
+      ]
+    },
     "HooksParameters": {
       "type": "object",
       "required": [
@@ -526,12 +588,15 @@
       ],
       "properties": {
         "address": {
+          "description": "Address of the hooks contract",
           "type": "string"
         },
         "code_hash": {
+          "description": "Code hash of the hooks contract",
           "type": "string"
         },
         "flags": {
+          "description": "Which calls the hooks contract receives",
           "type": "integer",
           "format": "uint16",
           "minimum": 0.0
@@ -632,10 +697,6 @@
           "additionalProperties": false
         }
       ]
-    },
-    "Uint128": {
-      "description": "A thin wrapper around u128 that is using strings for JSON encoding/decoding, such that the full u128 range can be used for clients that convert JSON numbers to floats, like JavaScript and jq.\n\n# Examples\n\nUse `from` to create instances of this and `u128` to get the value out:\n\n``` # use secret_cosmwasm_std::Uint128; let a = Uint128::from(123u128); assert_eq!(a.u128(), 123);\n\nlet b = Uint128::from(42u64); assert_eq!(b.u128(), 42);\n\nlet c = Uint128::from(70u32); assert_eq!(c.u128(), 70); ```",
-      "type": "string"
     }
   }
 }

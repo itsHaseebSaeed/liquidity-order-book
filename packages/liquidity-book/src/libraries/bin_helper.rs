@@ -4,7 +4,7 @@
 //! This library contains functions to help interaction with bins.
 
 use super::{
-    constants::{SCALE, SCALE_OFFSET},
+    constants::{MAX_LIQUIDITY_PER_BIN, SCALE, SCALE_OFFSET},
     fee_helper::{FeeError, FeeHelper},
     math::{
         packed_u128_math::{PackedUint128Math, PackedUint128MathError},
@@ -23,6 +23,15 @@ pub enum BinError {
 
     #[error("Bin Error: Liquidity Overflow")]
     LiquidityOverflow,
+
+    #[error("Bin Error: Max Liquidity Per Bin Exceeded")]
+    MaxLiquidityPerBinExceeded,
+
+    #[error("Bin Error: Amount does not fit in 128 bits")]
+    AmountOverflow,
+
+    #[error("Bin Error: Balance is lower than the reserves")]
+    BalanceBelowReserves,
 
     #[error(transparent)]
     FeeErr(#[from] FeeError),
@@ -88,13 +97,7 @@ pub trait BinHelper {
     ) -> Result<(Bytes32, Bytes32, Bytes32), BinError>;
 
     /// Returns the encoded amounts that were transferred to the contract for both tokens.
-    fn received(&self, token_x: u128, token_y: u128) -> Bytes32;
-
-    /// Returns the encoded amounts that were transferred to the contract, only for token X.
-    fn received_x(&self, token_x: u128) -> Bytes32;
-
-    /// Returns the encoded amounts that were transferred to the contract, only for token Y.
-    fn received_y(&self, token_y: u128) -> Bytes32;
+    fn received(&self, token_x: u128, token_y: u128) -> Result<Bytes32, BinError>;
 }
 
 impl BinHelper for Bytes32 {
@@ -120,15 +123,19 @@ impl BinHelper for Bytes32 {
         // that errs on the side of caution. It ensures that the contract never overestimates the amount of
         // tokens that should be returned to a user.
         let amount_x_out_from_bin = if bin_reserve_x > 0 {
-            U256x256Math::mul_div_round_down(&amount_to_burn, bin_reserve_x.into(), total_supply)?
-                .as_u128()
+            amount_to_burn
+                .mul_div_round_down(bin_reserve_x.into(), total_supply)?
+                .try_into()
+                .map_err(|_| BinError::AmountOverflow)?
         } else {
             0u128
         };
 
         let amount_y_out_from_bin = if bin_reserve_y > 0 {
-            U256x256Math::mul_div_round_down(&amount_to_burn, bin_reserve_y.into(), total_supply)?
-                .as_u128()
+            amount_to_burn
+                .mul_div_round_down(bin_reserve_y.into(), total_supply)?
+                .try_into()
+                .map_err(|_| BinError::AmountOverflow)?
         } else {
             0u128
         };
@@ -168,8 +175,13 @@ impl BinHelper for Bytes32 {
 
         let bin_liquidity = Self::get_liquidity(self, price)?;
         if bin_liquidity == U256::ZERO || total_supply == U256::ZERO {
-            // FIXME: return user_liquidity.sqrt() instead! But why???
-            return Ok((user_liquidity, amounts_in));
+            if user_liquidity > MAX_LIQUIDITY_PER_BIN {
+                return Err(BinError::MaxLiquidityPerBinExceeded);
+            }
+
+            // The square root keeps shares within 128 bits, so that later share calculations and
+            // sums of shares have plenty of room before they could overflow.
+            return Ok((user_liquidity.sqrt(), amounts_in));
         }
 
         let shares = user_liquidity.mul_div_round_down(total_supply, bin_liquidity)?;
@@ -198,7 +210,9 @@ impl BinHelper for Bytes32 {
             amounts_in = Bytes32::encode(x, y);
         }
 
-        // TODO: max liquidity thing
+        if Self::get_liquidity(&self.add(amounts_in)?, price)? > MAX_LIQUIDITY_PER_BIN {
+            return Err(BinError::MaxLiquidityPerBinExceeded);
+        }
 
         Ok((shares, amounts_in))
     }
@@ -231,7 +245,7 @@ impl BinHelper for Bytes32 {
             let shifted_y = y << SCALE_OFFSET;
             liquidity = liquidity.wrapping_add(shifted_y);
 
-            if liquidity < y {
+            if liquidity < shifted_y {
                 return Err(BinError::LiquidityOverflow);
             }
         }
@@ -287,9 +301,12 @@ impl BinHelper for Bytes32 {
 
         let (amount_x, amount_y) = amounts_in.decode();
 
+        let new_supply = total_supply
+            .checked_add(shares)
+            .ok_or(BinError::LiquidityOverflow)?;
+
         let (received_amount_x, received_amount_y) =
-            Self::get_amount_out_of_bin(&self.add(amounts_in)?, shares, total_supply + shares)?
-                .decode();
+            Self::get_amount_out_of_bin(&self.add(amounts_in)?, shares, new_supply)?.decode();
 
         let mut fees = Bytes32::default();
 
@@ -351,48 +368,45 @@ impl BinHelper for Bytes32 {
 
         let bin_reserve_out: u128 = self.decode_alt(!swap_for_y);
 
-        // The rounding up ensures that you don't underestimate the amount of token_x or token_y needed,
-        let mut max_amount_in: u128 = if swap_for_y {
-            U256::from(bin_reserve_out)
-                .shift_div_round_up(SCALE_OFFSET, price)?
-                .as_u128()
+        let total_fee: u128 = parameters.get_total_fee(bin_step)?;
+        let amount_in_left: u128 = amounts_in_left.decode_alt(swap_for_y);
+
+        // The amount in, before fees, that would empty the bin. Rounding up ensures that the bin
+        // is never undersold.
+        let amount_in_to_empty: U256 = if swap_for_y {
+            U256::from(bin_reserve_out).shift_div_round_up(SCALE_OFFSET, price)?
         } else {
-            U256::from(bin_reserve_out)
-                .mul_shift_round_up(price, SCALE_OFFSET)?
-                .as_u128()
+            U256::from(bin_reserve_out).mul_shift_round_up(price, SCALE_OFFSET)?
         };
 
-        let total_fee: u128 = parameters.get_total_fee(bin_step)?;
-        let max_fee: u128 = max_amount_in.get_fee_amount(total_fee)?;
+        // At extreme prices this can exceed 128 bits. No swapper can bring that much, so there is
+        // no maximum (None) and the bin is only partially used. It must never be truncated.
+        let max_amount_in: Option<(u128, u128)> = match u128::try_from(amount_in_to_empty) {
+            Ok(amount) => {
+                let fee = amount.get_fee_amount(total_fee)?;
+                amount.checked_add(fee).map(|with_fee| (with_fee, fee))
+            }
+            Err(_) => None,
+        };
 
-        max_amount_in += max_fee;
+        let (amount_in_128, fee_128, amount_out_128) = match max_amount_in {
+            Some((max_amount_in, max_fee)) if amount_in_left >= max_amount_in => {
+                (max_amount_in, max_fee, bin_reserve_out)
+            }
+            _ => {
+                let fee = amount_in_left.get_fee_amount_from(total_fee)?;
+                let amount_in = U256::from(amount_in_left - fee);
 
-        let mut amount_in_128: u128 = amounts_in_left.decode_alt(swap_for_y);
-        let fee_128: u128;
-        let mut amount_out_128: u128;
+                let amount_out = if swap_for_y {
+                    amount_in.mul_shift_round_down(price, SCALE_OFFSET)?
+                } else {
+                    amount_in.shift_div_round_down(SCALE_OFFSET, price)?
+                };
 
-        if amount_in_128 >= max_amount_in {
-            fee_128 = max_fee;
+                // the minimum fits in 128 bits because the reserve does
+                let amount_out = amount_out.min(bin_reserve_out.into()).as_u128();
 
-            amount_in_128 = max_amount_in;
-            amount_out_128 = bin_reserve_out;
-        } else {
-            fee_128 = amount_in_128.get_fee_amount_from(total_fee)?;
-
-            let amount_in = amount_in_128 - fee_128;
-
-            amount_out_128 = if swap_for_y {
-                U256::from(amount_in)
-                    .mul_shift_round_down(price, SCALE_OFFSET)?
-                    .as_u128()
-            } else {
-                U256::from(amount_in)
-                    .shift_div_round_down(SCALE_OFFSET, price)?
-                    .as_u128()
-            };
-
-            if amount_out_128 > bin_reserve_out {
-                amount_out_128 = bin_reserve_out;
+                (amount_in_left, fee, amount_out)
             }
         };
 
@@ -409,6 +423,11 @@ impl BinHelper for Bytes32 {
                 Bytes32::encode_second(fee_128),
             )
         };
+
+        let new_reserves = self.add(amounts_in_with_fees)?.sub(amounts_out_of_bin)?;
+        if Self::get_liquidity(&new_reserves, price)? > MAX_LIQUIDITY_PER_BIN {
+            return Err(BinError::MaxLiquidityPerBinExceeded);
+        }
 
         Ok((amounts_in_with_fees, amounts_out_of_bin, total_fees))
     }
@@ -427,42 +446,10 @@ impl BinHelper for Bytes32 {
     /// * `amounts` - The amounts, encoded as follows:
     ///     * [0 - 128[: amount_x
     ///     * [128 - 256[: amount_y
-    fn received(&self, token_x: u128, token_y: u128) -> Bytes32 {
-        Bytes32::encode(token_x, token_y).sub(*self).unwrap() // TODO: return Result instead
-    }
-
-    /// Returns the encoded amounts that were transferred to the contract, only for token X.
-    ///
-    /// # Arguments
-    ///
-    /// * `reserves` - The reserves
-    /// * `token_x` - The token X
-    ///
-    /// # Returns
-    ///
-    /// * `amounts` - The amounts, encoded as follows:
-    ///     * [0 - 128[: amount_x
-    ///     * [128 - 256[: empty
-    fn received_x(&self, token_x: u128) -> Bytes32 {
-        let reserve_x = self.decode_x();
-        Bytes32::encode_first(token_x - reserve_x)
-    }
-
-    /// Returns the encoded amounts that were transferred to the contract, only for token Y.
-    ///
-    /// # Arguments
-    ///
-    /// * `reserves` - The reserves
-    /// * `token_x` - The token Y
-    ///
-    /// # Returns
-    ///
-    /// * `amounts` - The amounts, encoded as follows:
-    ///     * [0 - 128[: empty
-    ///     * [128 - 256[: amount_y
-    fn received_y(&self, token_y: u128) -> Bytes32 {
-        let reserve_y = self.decode_y();
-        Bytes32::encode_second(token_y - reserve_y)
+    fn received(&self, token_x: u128, token_y: u128) -> Result<Bytes32, BinError> {
+        Bytes32::encode(token_x, token_y)
+            .sub(*self)
+            .map_err(|_| BinError::BalanceBelowReserves)
     }
 }
 
@@ -513,15 +500,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
     fn test_get_amount_out_of_bin_zero_total_supply() {
-        let bin_reserves = Bytes32::encode(1000, 1000);
-        let amount_to_burn = U256::from(1000u128);
-        let total_supply = U256::from(0u128);
-
-        let _ = bin_reserves
-            .get_amount_out_of_bin(amount_to_burn, total_supply)
-            .unwrap();
+        let amount = U256::from(1000u128);
+        for bin_reserves in [Bytes32::encode(1000, 0), Bytes32::encode(0, 1000)] {
+            assert_eq!(
+                bin_reserves.get_amount_out_of_bin(amount, U256::ZERO),
+                Err(U256x256MathError::DivisionByZero.into())
+            );
+        }
     }
 
     #[test]
@@ -598,7 +584,7 @@ mod tests {
     #[test]
     fn test_get_shares_and_effective_amounts_in_delta_liquidity_adjustment() {
         // Assume these constants based on your SCALE and SCALE_OFFSET values
-        let _scale = U256::from(SCALE);
+        let _scale = SCALE;
         let scale_offset = U256::from(SCALE_OFFSET);
 
         // Sample input values to trigger the condition
@@ -672,7 +658,7 @@ mod tests {
         }
         assert_eq!(
             total_supply,
-            U256::from_str("231048229485969055456138120902788449760223779800000").unwrap()
+            U256::from_str("35647794632667387563179029").unwrap()
         );
         Ok(())
     }
@@ -761,10 +747,8 @@ mod tests {
             total_supply,
         )?;
 
-        assert_eq!(
-            shares,
-            U256::from_str("42008768997448919173843294709597899956404323600000").unwrap()
-        );
+        // the integer square root of 42008768997448919173843294709597899956404323600000
+        assert_eq!(shares, U256::from_str("6481417205939525011487097").unwrap());
         assert_eq!(effective_amounts_in, amount_in);
 
         Ok(())

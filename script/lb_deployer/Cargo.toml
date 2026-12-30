@@ -2,6 +2,7 @@
 name = "lb-deployer"
 version = "0.1.0"
 edition = "2021"
+default-run = "lb-deployer"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -16,7 +17,6 @@ serde = "1.0"
 serde_json = "1.0"
 base64 = "0.22"
 hex = "0.4"
-hex-literal = "0.4"
 regex = "1.10"
 bip32 = "0.5"
 bip39 = "2.0"
@@ -28,5 +28,3 @@ cosmwasm-std = { workspace = true }
 liquidity-book = { workspace = true }
 secret-toolkit-snip20 = "0.10.2"
 ethnum = { workspace = true }
-
-shade-protocol = { workspace = true, features = ["query_auth"] }

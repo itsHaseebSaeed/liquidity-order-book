@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ContractStatusResponse",
+  "type": "object",
+  "required": [
+    "contract_status"
+  ],
+  "properties": {
+    "contract_status": {
+      "$ref": "#/definitions/ContractStatus"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "ContractStatus": {
+      "oneOf": [
+        {
+          "description": "Everything is possible.",
+          "type": "string",
+          "enum": [
+            "active"
+          ]
+        },
+        {
+          "description": "Nobody can create pairs. Pairs that exist are not affected: each has its own status.",
+          "type": "string",
+          "enum": [
+            "freeze_all"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,6 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Quote",
+  "description": "The best way to swap along a route. `route`, `bin_steps` and `versions` are what the router needs as its `Path`.",
   "type": "object",
   "required": [
     "amounts",
@@ -13,6 +14,7 @@
   ],
   "properties": {
     "amounts": {
+      "description": "The amount of each token on the route, from what goes in to what comes out.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/Uint128"
@@ -27,12 +29,14 @@
       }
     },
     "fees": {
+      "description": "The fee of each swap, as a part of the amount that goes in: 1e18 is 100%.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/Uint128"
       }
     },
     "pairs": {
+      "description": "The pair of each swap.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/ContractInfo"
@@ -51,6 +55,7 @@
       }
     },
     "virtual_amounts_without_slippage": {
+      "description": "The same, if every swap happened at the current price of its pair.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/Uint128"
@@ -134,12 +139,9 @@
       "type": "string"
     },
     "Version": {
-      "description": "This enum represents the version of the pair requested - V1: Joe V1 pair - V2: LB pair V2. Also called legacyPair - V2_1: LB pair V2.1 - V2_2: LB pair V2.2 (current version)",
+      "description": "The version of a pair. There is only one at the moment, with the number that it has in joe-v2.",
       "type": "string",
       "enum": [
-        "v1",
-        "v2",
-        "v2_1",
         "v2_2"
       ]
     }

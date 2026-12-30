@@ -25,12 +25,15 @@
       ],
       "properties": {
         "address": {
+          "description": "Address of the hooks contract",
           "type": "string"
         },
         "code_hash": {
+          "description": "Code hash of the hooks contract",
           "type": "string"
         },
         "flags": {
+          "description": "Which calls the hooks contract receives",
           "type": "integer",
           "format": "uint16",
           "minimum": 0.0

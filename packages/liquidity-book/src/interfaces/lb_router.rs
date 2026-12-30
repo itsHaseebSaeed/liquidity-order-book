@@ -5,76 +5,37 @@ use cosmwasm_std::{
     Addr, Binary, ContractInfo, QuerierWrapper, StdResult, Uint128, Uint256, Uint64,
 };
 
-// TODO: decide on capitalization in errors...
-
 #[derive(thiserror::Error, Debug)]
 pub enum LbRouterError {
-    #[error("The sender is not WNATIVE!")]
-    SenderIsNotWNATIVE,
-    #[error("Pair not created! {token_x}, {token_y}, bin step: {bin_step}")]
-    PairNotCreated {
-        token_x: String,
-        token_y: String,
-        bin_step: u16,
-    },
-    #[error("Wrong amounts! amount: {amount}, reserve: {reserve}")]
-    WrongAmounts { amount: Uint128, reserve: Uint128 },
-    #[error("Swap overflows for bin {id}!")]
-    SwapOverflows { id: u32 },
-    #[error("Broken swap safety check!")]
-    BrokenSwapSafetyCheck,
     #[error("Not factory owner!")]
     NotFactoryOwner,
-    #[error("Too many tokens in! excess: {excess}")]
-    TooManyTokensIn { excess: Uint128 },
-    #[error("Bin reserve overflows for bin {id}!")]
-    BinReserveOverflows { id: Uint128 },
     #[error("Bin id overflows: {id}!")]
-    IdOverflows { id: Uint128 },
-    #[error("Path lengths mismatch!")]
+    IdOverflows { id: i64 },
+    #[error("Lengths mismatch!")]
     LengthsMismatch,
     #[error("Wrong token order!")]
     WrongTokenOrder,
-
-    // I don't think this one is used anymore
-    // #[error(
-    //     "Amount left unswapped. : Amount Left In: {amount_left_in}, Total Amount: {total_amount}, swapped_amount: {swapped_amount}"
-    // )]
-    // AmountInLeft {
-    //     amount_left_in: Uint128,
-    //     total_amount: Uint128,
-    //     swapped_amount: Uint128,
-    // },
-
-    // TODO: should I format these errors like this or use debug notation?
-
-    // #[error(
-    //     "Id slippage caught. Active id desired: {active_id_desired}, Id slippage: {id_slippage}, Active id: {active_id}"
-    // )]
-    #[error("{self:?}")]
+    #[error(
+        "Id slippage caught! Active id desired: {active_id_desired}, Id slippage: {id_slippage}, Active id: {active_id}"
+    )]
     IdSlippageCaught {
         active_id_desired: u32,
         id_slippage: u32,
         active_id: u32,
     },
-    // #[error(
-    //     "Amount slippage caught. AmountXMin: {amount_x_min}, AmountX: {amount_x}, AmountYMin: {amount_y_min}, AmountY: {amount_y}"
-    // )]
-    #[error("{self:?}")]
+    #[error(
+        "Amount slippage caught! Amount x min: {amount_x_min}, Amount x: {amount_x}, Amount y min: {amount_y_min}, Amount y: {amount_y}"
+    )]
     AmountSlippageCaught {
-        amount_x_min: String,
-        amount_x: String,
-        amount_y_min: String,
-        amount_y: String,
+        amount_x_min: Uint128,
+        amount_x: Uint128,
+        amount_y_min: Uint128,
+        amount_y: Uint128,
     },
     #[error("ID desired overflows! ID desired: {id_desired}, ID slippage: {id_slippage}")]
     IdDesiredOverflows { id_desired: u32, id_slippage: u32 },
-    #[error("Failed to send NATIVE to recipient {recipient}! Amount: {amount}")]
-    FailedToSendNATIVE { recipient: String, amount: Uint128 },
     #[error("Deadline exceeded: {timestamp} > {deadline}!")]
     DeadlineExceeded { deadline: u64, timestamp: u64 },
-    #[error("Amount slippage BP too big! Amount slippage: {amount_slippage}")]
-    AmountSlippageBpTooBig { amount_slippage: String },
     #[error("Insufficient amount out! Amount out min: {amount_out_min}, Amount out: {amount_out}")]
     InsufficientAmountOut {
         amount_out_min: Uint128,
@@ -85,52 +46,47 @@ pub enum LbRouterError {
         amount_in_max: Uint128,
         amount_in: Uint128,
     },
-    #[error("Invalid token path: {wrong_token}!")]
-    InvalidTokenPath { wrong_token: String },
-    #[error("Invalid version: {0}!")]
-    InvalidVersion(u32),
-    #[error("Wrong native liquidity parameters! token_x: {token_x}, token_y: {token_y}, amount_x: {amount_x}, amount_y: {amount_y}, msg_value: {msg_value}")]
-    WrongNativeLiquidityParameters {
-        token_x: String,
-        token_y: String,
-        amount_x: Uint128,
-        amount_y: Uint128,
-        msg_value: Uint128,
-    },
 
     // --- not in joe-v2 ---
     //
-    #[error("Generic {0}")]
-    Generic(String),
-    #[error("Unknown reply id: {id}")]
+    #[error("Not enough liquidity! Amount out left: {amount_out_left}")]
+    OutOfLiquidity { amount_out_left: Uint128 },
+    #[error("The payment must come from the first token of the path!")]
+    WrongPayment,
+    #[error("Received {received} tokens, but the swap needs {needed}!")]
+    WrongPaymentAmount { received: Uint128, needed: Uint128 },
+    #[error("Only swaps can be paid by sending tokens!")]
+    NotASwap,
+    #[error("The amount cannot be zero!")]
+    ZeroAmount,
+    #[error("Native coins are not accepted!")]
+    NativeCoins,
+    #[error("Only SNIP-20 tokens are supported!")]
+    TokenNotSupported,
+    #[error("The router is in the middle of something!")]
+    Locked,
+    #[error("The block has no random number!")]
+    MissingRandomness,
+    #[error("Unknown reply id: {id}!")]
     UnknownReplyId { id: u64 },
-    #[error("Reply data is missing!")]
-    ReplyDataMissing,
+    #[error("Reply data is missing or invalid!")]
+    InvalidReplyData,
 
     #[error(transparent)]
     StdError(#[from] cosmwasm_std::StdError),
     #[error(transparent)]
-    LbError(#[from] crate::libraries::Error),
-    #[error(transparent)]
     PackedUint128MathError(
         #[from] crate::libraries::math::packed_u128_math::PackedUint128MathError,
     ),
+    #[error(transparent)]
+    LiquidityConfigurationsError(
+        #[from] crate::libraries::math::liquidity_configurations::LiquidityConfigurationsError,
+    ),
 }
 
-// TODO: decide about the Version stuff. It is very specific to Trader Joe, but we could use this
-// approach to support swaps from other DEXs. For example: V1 = shade_swap, V2 = liquidity_book.
-// Then a path could contain a mix of pair types.
-
-/// This enum represents the version of the pair requested
-/// - V1: Joe V1 pair
-/// - V2: LB pair V2. Also called legacyPair
-/// - V2_1: LB pair V2.1
-/// - V2_2: LB pair V2.2 (current version)
+/// The version of a pair. There is only one at the moment, with the number that it has in joe-v2.
 #[cw_serde]
 pub enum Version {
-    V1,
-    V2,
-    V2_1,
     V2_2,
 }
 
@@ -187,18 +143,18 @@ pub struct InstantiateMsg {
 
 #[cw_serde]
 pub enum ExecuteMsg {
+    /// Works for open presets only: to the factory, the router is an ordinary user.
     CreateLbPair {
         token_x: TokenType,
         token_y: TokenType,
         active_id: u32,
         bin_step: u16,
     },
+    /// The router takes the tokens from the sender, who must have given it an allowance.
     AddLiquidity {
         liquidity_parameters: LiquidityParameters,
     },
-    AddLiquidityNative {
-        liquidity_parameters: LiquidityParameters,
-    },
+    /// The sender must have approved the router as a spender on the pair (`ApproveForAll`).
     RemoveLiquidity {
         token_x: ContractInfo,
         token_y: ContractInfo,
@@ -210,16 +166,9 @@ pub enum ExecuteMsg {
         to: String,
         deadline: Uint64,
     },
-    RemoveLiquidityNative {
-        token: TokenType,
-        bin_step: u16,
-        amount_token_min: Uint128,
-        amount_native_min: Uint128,
-        ids: Vec<u32>,
-        amounts: Vec<Uint256>,
-        to: String,
-        deadline: Uint64,
-    },
+    /// There are two ways to pay for a swap:
+    /// - send this message to the router, which then takes the tokens with an allowance
+    /// - send the tokens to the router with this message inside (SNIP-20 `Send`)
     SwapExactTokensForTokens {
         amount_in: Uint128,
         amount_out_min: Uint128,
@@ -227,19 +176,8 @@ pub enum ExecuteMsg {
         to: String,
         deadline: Uint64,
     },
-    SwapExactTokensForNative {
-        amount_in: Uint128,
-        amount_out_min_native: Uint128,
-        path: Path,
-        to: String,
-        deadline: Uint64,
-    },
-    SwapExactNativeforTokens {
-        amount_out_min: Uint128,
-        path: Path,
-        to: String,
-        deadline: Uint64,
-    },
+    /// Can be paid like `SwapExactTokensForTokens`. Tokens that were sent but are not needed go
+    /// back to the owner.
     SwapTokensForExactTokens {
         amount_out: Uint128,
         amount_in_max: Uint128,
@@ -247,52 +185,24 @@ pub enum ExecuteMsg {
         to: String,
         deadline: Uint64,
     },
-    SwapTokensForExactNative {
-        amount_native_out: Uint128,
-        amount_in_max: Uint128,
-        path: Path,
-        to: String,
-        deadline: Uint64,
-    },
-    SwapNativeforExactTokens {
-        amount_out: Uint128,
-        path: Path,
-        to: String,
-        deadline: Uint64,
-    },
-    SwapExactTokensForTokensSupportingFeeOnTransferTokens {
-        amount_in: Uint128,
-        amount_out_min: Uint128,
-        path: Path,
-        to: String,
-        deadline: Uint64,
-    },
-    SwapExactTokensForNativesupportingFeeOnTransferTokens {
-        amount_in: Uint128,
-        amount_out_min_native: Uint128,
-        path: Path,
-        to: String,
-        deadline: Uint64,
-    },
-    SwapExactNativeforTokensSupportingFeeOnTransferTokens {
-        amount_out_min: Uint128,
-        path: Path,
-        to: String,
-        deadline: Uint64,
-    },
+    /// Rescues tokens that somebody sent to the router by mistake. Only for the factory owner.
+    /// The highest possible amount means everything, and works for tokens that are registered.
     Sweep {
         token: TokenType,
         to: String,
         amount: Uint128,
     },
+    /// Rescues liquidity that somebody sent to the router by mistake. Only for the factory owner.
     SweepLbToken {
-        token: ContractInfo, // must be an LbToken
+        /// The pair that the liquidity belongs to.
+        token: ContractInfo,
         to: String,
         ids: Vec<u32>,
-        amounts: Vec<Uint128>,
+        amounts: Vec<Uint256>,
     },
 
     // not in joe-v2
+    /// Lets a token tell the router about payments. Anybody can do this, once for each token.
     Register {
         address: String,
         code_hash: String,
@@ -300,6 +210,7 @@ pub enum ExecuteMsg {
     RegisterBatch {
         tokens: Vec<RawContract>,
     },
+    /// SNIP-20 receiver interface. Only token contracts send this message.
     Receive {
         sender: Addr,
         from: Addr,
@@ -332,6 +243,7 @@ pub struct RemoveLiquidityResponse {
 
 #[cw_serde]
 pub struct SwapResponse {
+    pub amount_in: Uint128,
     pub amount_out: Uint128,
 }
 
@@ -406,7 +318,6 @@ impl std::ops::Deref for ILbRouter {
     }
 }
 
-// TODO: add the ExecuteMsg constructor methods
 impl ILbRouter {
     pub fn get_factory(&self, querier: QuerierWrapper) -> StdResult<GetFactoryResponse> {
         querier.query_wasm_smart::<GetFactoryResponse>(

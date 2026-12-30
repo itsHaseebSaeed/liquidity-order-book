@@ -1,16 +1,14 @@
 use crate::{state::FACTORY_V2_2, Result};
 use cosmwasm_std::{ContractInfo, Deps, Uint128, Uint256};
-use liquidity_book::interfaces::lb_pair::{
-    self, FactoryResponse, IdFromPriceResponse, PriceFromIdResponse, SwapInResponse,
-    SwapOutResponse,
+use liquidity_book::interfaces::{
+    lb_pair::{self, ILbPair, IdFromPriceResponse, PriceFromIdResponse},
+    lb_router::*,
 };
 
 /// Get the factory address.
-pub fn get_factory(deps: Deps) -> Result<FactoryResponse> {
-    let factory = FACTORY_V2_2.load(deps.storage)?;
-
-    Ok(FactoryResponse {
-        factory: factory.address.clone(),
+pub fn get_factory(deps: Deps) -> Result<GetFactoryResponse> {
+    Ok(GetFactoryResponse {
+        factory: FACTORY_V2_2.load(deps.storage)?.0.address,
     })
 }
 
@@ -21,17 +19,14 @@ pub fn get_id_from_price(
     deps: Deps,
     lb_pair: ContractInfo,
     price: Uint256,
-) -> Result<IdFromPriceResponse> {
-    let msg = lb_pair::QueryMsg::GetIdFromPrice { price };
-    let lb_pair::IdFromPriceResponse { id } = deps
-        .querier
-        .query_wasm_smart::<lb_pair::IdFromPriceResponse>(
-            lb_pair.code_hash,
-            lb_pair.address.to_string(),
-            &msg,
-        )?;
+) -> Result<GetIdFromPriceResponse> {
+    let IdFromPriceResponse { id } = deps.querier.query_wasm_smart(
+        lb_pair.code_hash,
+        lb_pair.address,
+        &lb_pair::QueryMsg::GetIdFromPrice { price },
+    )?;
 
-    Ok(IdFromPriceResponse { id })
+    Ok(GetIdFromPriceResponse { id })
 }
 
 /// Returns the price corresponding to the inputted id.
@@ -39,17 +34,14 @@ pub fn get_price_from_id(
     deps: Deps,
     lb_pair: ContractInfo,
     id: u32,
-) -> Result<PriceFromIdResponse> {
-    let msg = lb_pair::QueryMsg::GetPriceFromId { id };
-    let lb_pair::PriceFromIdResponse { price } = deps
-        .querier
-        .query_wasm_smart::<lb_pair::PriceFromIdResponse>(
-            lb_pair.code_hash,
-            lb_pair.address.to_string(),
-            &msg,
-        )?;
+) -> Result<GetPriceFromIdResponse> {
+    let PriceFromIdResponse { price } = deps.querier.query_wasm_smart(
+        lb_pair.code_hash,
+        lb_pair.address,
+        &lb_pair::QueryMsg::GetPriceFromId { id },
+    )?;
 
-    Ok(PriceFromIdResponse { price })
+    Ok(GetPriceFromIdResponse { price })
 }
 
 /// Simulate a swap in.
@@ -58,25 +50,13 @@ pub fn get_swap_in(
     lb_pair: ContractInfo,
     amount_out: Uint128,
     swap_for_y: bool,
-) -> Result<SwapInResponse> {
-    let msg = lb_pair::QueryMsg::GetSwapIn {
-        amount_out,
-        swap_for_y,
-    };
-    let lb_pair::SwapInResponse {
-        amount_in,
-        amount_out_left,
-        fee,
-    } = deps.querier.query_wasm_smart::<lb_pair::SwapInResponse>(
-        lb_pair.code_hash,
-        lb_pair.address.to_string(),
-        &msg,
-    )?;
+) -> Result<GetSwapInResponse> {
+    let quote = ILbPair(lb_pair).get_swap_in(deps.querier, amount_out, swap_for_y)?;
 
-    Ok(SwapInResponse {
-        amount_in,
-        amount_out_left,
-        fee,
+    Ok(GetSwapInResponse {
+        amount_in: quote.amount_in,
+        amount_out_left: quote.amount_out_left,
+        fee: quote.fee,
     })
 }
 
@@ -86,24 +66,12 @@ pub fn get_swap_out(
     lb_pair: ContractInfo,
     amount_in: Uint128,
     swap_for_y: bool,
-) -> Result<SwapOutResponse> {
-    let msg = lb_pair::QueryMsg::GetSwapOut {
-        amount_in,
-        swap_for_y,
-    };
-    let lb_pair::SwapOutResponse {
-        amount_in_left,
-        amount_out,
-        fee,
-    } = deps.querier.query_wasm_smart::<lb_pair::SwapOutResponse>(
-        lb_pair.code_hash,
-        lb_pair.address.to_string(),
-        &msg,
-    )?;
+) -> Result<GetSwapOutResponse> {
+    let quote = ILbPair(lb_pair).get_swap_out(deps.querier, amount_in, swap_for_y)?;
 
-    Ok(SwapOutResponse {
-        amount_in_left,
-        amount_out,
-        fee,
+    Ok(GetSwapOutResponse {
+        amount_in_left: quote.amount_in_left,
+        amount_out: quote.amount_out,
+        fee: quote.fee,
     })
 }

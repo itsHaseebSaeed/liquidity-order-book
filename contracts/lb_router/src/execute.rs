@@ -1,473 +1,91 @@
-use crate::{contract::*, query::get_swap_in, state::*, Error, Result};
+use crate::{state::*, Error, Result};
 use cosmwasm_std::{
-    to_binary, Addr, BankMsg, Coin, ContractInfo, CosmosMsg, Deps, DepsMut, Env, MessageInfo,
-    Response, StdResult, SubMsg, Uint128, Uint256, Uint64,
+    from_binary, to_binary, Addr, BankMsg, Binary, Coin, ContractInfo, Deps, DepsMut, Env,
+    MessageInfo, Response, StdResult, SubMsg, Uint128, Uint256, Uint64,
 };
 use liquidity_book::{
     core::TokenType,
     interfaces::{
-        lb_pair::ILbPair,
-        lb_router::{LiquidityParameters, Path, Version},
+        lb_pair::{self, ILbPair, LbPair},
+        lb_router::*,
     },
-    libraries::{math::u24::U24, LiquidityConfigurations},
+    libraries::{math::u24::U24, Bytes32, LiquidityConfigurations, PackedUint128Math},
 };
-use secret_toolkit::snip20;
+use secret_toolkit::{
+    crypto::sha_256,
+    snip20::{register_receive_msg, set_viewing_key_msg},
+};
+
+pub const CREATE_LB_PAIR_REPLY_ID: u64 = 1;
+pub const MINT_REPLY_ID: u64 = 2;
+pub const BURN_REPLY_ID: u64 = 3;
+pub const SWAP_REPLY_ID: u64 = 10;
+
+/// How the user pays for a swap.
+pub enum Payment {
+    /// The router takes the tokens from this address, which has called the router and given it an
+    /// allowance.
+    Allowance(Addr),
+    /// The router has the tokens already, according to the `token` contract.
+    Received {
+        token: Addr,
+        owner: Addr,
+        amount: Uint128,
+    },
+}
 
 /// Create a liquidity bin LBPair for token_x and token_y using the factory.
 pub fn create_lb_pair(
     deps: DepsMut,
-    env: Env,
     token_x: TokenType,
     token_y: TokenType,
     active_id: u32,
     bin_step: u16,
 ) -> Result<Response> {
-    let entropy = env.block.random.unwrap_or(to_binary(b"meh")?); // TODO:
+    let msg = FACTORY_V2_2
+        .load(deps.storage)?
+        .create_lb_pair(token_x, token_y, active_id, bin_step)?;
 
-    let factory = FACTORY_V2_2.load(deps.storage)?;
-
-    let msg = factory.create_lb_pair(
-        token_x,
-        token_y,
-        active_id,
-        bin_step,
-        PUBLIC_VIEWING_KEY.to_string(),
-        entropy.to_string(),
-    )?;
+    PENDING.save(deps.storage, &Pending::CreateLbPair)?;
 
     Ok(Response::new().add_submessage(SubMsg::reply_on_success(msg, CREATE_LB_PAIR_REPLY_ID)))
 }
 
+/// The factory has created the pair. Makes sure that its tokens can be sent to the router.
+pub fn lb_pair_created(deps: Deps, env: &Env, data: Binary) -> Result<Response> {
+    let lb_pair: LbPair = from_binary(&data)?;
+
+    let mut response = Response::new();
+    for token in [&lb_pair.token_x, &lb_pair.token_y] {
+        let token = token.into_contract_info().ok_or(Error::TokenNotSupported)?;
+        let messages = register(deps, env, token.address.as_str(), token.code_hash)?.messages;
+        response = response.add_submessages(messages);
+    }
+
+    Ok(response.set_data(to_binary(&CreateLbPairResponse { lb_pair })?))
+}
+
 /// Add liquidity while performing safety checks.
 ///
-/// This function is compliant with fee on transfer tokens.
+/// The router takes the tokens from the sender, who must have given it an allowance for both.
 pub fn add_liquidity(
     deps: DepsMut,
     env: Env,
     info: MessageInfo,
-    liquidity_parameters: LiquidityParameters,
+    liq: LiquidityParameters,
 ) -> Result<Response> {
-    let lb_pair = ILbPair(_get_lb_pair_information(
-        deps.as_ref(),
-        liquidity_parameters.token_x.clone(),
-        liquidity_parameters.token_y.clone(),
-        liquidity_parameters.bin_step,
-        Version::V2_2,
-    )?);
+    ensure(&env, liq.deadline)?;
 
-    if liquidity_parameters.token_x != lb_pair.get_token_x(deps.querier)? {
+    let LbPair {
+        token_x,
+        token_y,
+        contract,
+        ..
+    } = get_lb_pair(deps.as_ref(), &liq.token_x, &liq.token_y, liq.bin_step)?;
+
+    if liq.token_x.unique_key() != token_x.unique_key() {
         return Err(Error::WrongTokenOrder);
     }
-
-    // NOTE: Router requires token allowance before this function can be called.
-    // Could increasing allowances be done via submessages? I don't think so, because the message
-    // sender would be this contract, not the user.
-
-    // Transfer tokens from sender to the pair contract.
-    let transfer_from_x = _safe_transfer_from(
-        &liquidity_parameters.token_x,
-        &info.sender,
-        &lb_pair.0.address,
-        liquidity_parameters.amount_x,
-    )?;
-    let transfer_from_y = _safe_transfer_from(
-        &liquidity_parameters.token_y,
-        &info.sender,
-        &lb_pair.0.address,
-        liquidity_parameters.amount_y,
-    )?;
-
-    let response = [transfer_from_x, transfer_from_y]
-        .into_iter()
-        .flatten()
-        .fold(Response::new(), |resp, msg| resp.add_message(msg));
-
-    _add_liquidity(deps, env, response, liquidity_parameters, lb_pair)
-}
-
-/// Add liquidity with NATIVE while performing safety checks.
-///
-/// This function is compliant with fee on transfer tokens.
-pub fn add_liquidity_native(
-    _deps: DepsMut,
-    _env: Env,
-    _info: MessageInfo,
-    _liquidity_parameters: LiquidityParameters,
-) -> Result<Response> {
-    unimplemented!()
-}
-
-/// Remove liquidity while performing safety checks.
-///
-/// This function is compliant with fee on transfer tokens.
-pub fn remove_liquidity(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    token_x: ContractInfo,
-    token_y: ContractInfo,
-    bin_step: u16,
-    mut amount_x_min: Uint128,
-    mut amount_y_min: Uint128,
-    ids: Vec<u32>,
-    amounts: Vec<Uint256>,
-    to: String,
-    deadline: Uint64,
-) -> Result<Response> {
-    ensure(&env, deadline.u64())?;
-    let to = deps.api.addr_validate(&to)?;
-
-    let lb_pair = ILbPair(_get_lb_pair_information(
-        deps.as_ref(),
-        token_x.clone().into(),
-        token_y.clone().into(),
-        bin_step,
-        Version::V2_2,
-    )?);
-    let is_wrong_order = TokenType::from(token_x) != lb_pair.get_token_x(deps.querier)?;
-
-    if is_wrong_order {
-        (amount_x_min, amount_y_min) = (amount_y_min, amount_x_min)
-    }
-
-    EPHEMERAL_REMOVE_LIQUIDITY.save(
-        deps.storage,
-        &EphemeralRemoveLiquidity {
-            amount_x_min,
-            amount_y_min,
-            is_wrong_order,
-        },
-    )?;
-
-    _remove_liquidity(
-        deps,
-        env,
-        info,
-        lb_pair,
-        amount_x_min,
-        amount_y_min,
-        ids,
-        amounts,
-        to,
-    )
-}
-
-#[allow(unused)]
-/// Remove NATIVE liquidity while performing safety checks.
-///
-/// This function is **NOT** compliant with fee on transfer tokens.
-/// This is wanted as it would make users pays the fee on transfer twice,
-/// use the `removeLiquidity` function to remove liquidity with fee on transfer tokens.
-pub fn remove_liquidity_native(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    token: TokenType,
-    bin_step: u16,
-    mut amount_token_min: Uint128,
-    mut amount_native_min: Uint128,
-    ids: Vec<u32>,
-    amounts: Vec<Uint256>,
-    to: String,
-    deadline: Uint64,
-) -> Result<Response> {
-    unimplemented!()
-
-    // TODO: I think the original version treats each NATIVE token as a wrapped ERC20 and just handles
-    // the `deposit` and `redeem` conversions. But cosmos SDK chains are different in that they allow
-    // multiple "native" tokens on each chain, and nobody wants/expects to use a wrapped version for
-    // them. I don't think we want to be creating new cw20 or snip20 contracts for each one.
-    // Fortunately, Secret doesn't use those, but still something to think about...
-}
-
-/// Swaps exact tokens for tokens while performing safety checks.
-pub fn swap_exact_tokens_for_tokens(
-    deps: DepsMut,
-    env: Env,
-    _info: MessageInfo,
-    amount_in: Uint128,
-    amount_out_min: Uint128,
-    path: Path,
-    to: String,
-    deadline: Uint64,
-) -> Result<Response> {
-    ensure(&env, deadline.u64())?;
-    verify_path_validity(&path)?;
-
-    let to = deps.api.addr_validate(&to)?;
-
-    let pairs = _get_pairs(
-        deps.as_ref(),
-        path.pair_bin_steps,
-        path.versions.clone(),
-        path.token_path.clone(),
-    )?;
-
-    // TODO: this will panic if `pairs` is empty
-
-    // Transfer tokens from this router contract to the pair contract. They should have been
-    // received via the SNIP20 receiver interface.
-    let transfer_msg = _safe_transfer(&path.token_path[0], &pairs[0].address, amount_in)?
-        .expect("the amounts_in should be non-zero");
-
-    let response = Response::new().add_message(transfer_msg);
-
-    let token_next = path.token_path[0].clone();
-
-    EPHEMERAL_SWAP.save(
-        deps.storage,
-        &EphemeralSwap {
-            amount_in,
-            amount_out_min,
-            pairs: pairs.clone(),
-            versions: path.versions.clone(),
-            token_path: path.token_path.clone(),
-            position: 0,
-            swap_for_y: false,
-            to: to.clone(),
-        },
-    )?;
-
-    _swap_exact_tokens_for_tokens(
-        deps,
-        &env,
-        response,
-        amount_in,
-        pairs,
-        path.versions,
-        path.token_path,
-        0,
-        token_next,
-        to,
-    )
-}
-
-#[allow(unused)]
-/// Swaps exact tokens for NATIVE while performing safety checks.
-pub fn swap_exact_tokens_for_native(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    amount_in: Uint128,
-    amount_out_min_native: Uint128,
-    path: Path,
-    to: String,
-    deadline: Uint64,
-) -> Result<Response> {
-    unimplemented!()
-}
-
-#[allow(unused)]
-/// Swaps exact NATIVE for tokens while performing safety checks.
-pub fn swap_exact_native_for_tokens(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    amount_out_min: Uint128,
-    path: Path,
-    to: String,
-    deadline: Uint64,
-) -> Result<Response> {
-    unimplemented!()
-}
-
-/// Swaps tokens for exact tokens while performing safety checks.
-pub fn swap_tokens_for_exact_tokens(
-    deps: DepsMut,
-    env: Env,
-    _info: MessageInfo,
-    amount_out: Uint128,
-    amount_in_max: Uint128,
-    path: Path,
-    to: String,
-    deadline: Uint64,
-) -> Result<Response> {
-    ensure(&env, deadline.u64())?;
-    verify_path_validity(&path)?;
-
-    let to = deps.api.addr_validate(&to)?;
-
-    let pairs = _get_pairs(
-        deps.as_ref(),
-        path.pair_bin_steps,
-        path.versions.clone(),
-        path.token_path.clone(),
-    )?;
-
-    let amounts_in = _get_amounts_in(
-        deps.as_ref(),
-        path.versions.clone(),
-        pairs.clone(),
-        path.token_path.clone(),
-        amount_out,
-    )?;
-
-    if amounts_in[0] > amount_in_max {
-        return Err(Error::MaxAmountInExceeded {
-            amount_in_max,
-            amount_in: amounts_in[0],
-        });
-    }
-
-    // Transfer tokens from this router contract to the pair contract. They should have been
-    // received via the SNIP20 receiver interface.
-    let transfer_msg = _safe_transfer(&path.token_path[0], &pairs[0].address, amounts_in[0])?
-        .expect("the amounts_in should be non-zero");
-
-    let response = Response::new().add_message(transfer_msg);
-
-    let token_next = path.token_path[0].clone();
-
-    EPHEMERAL_SWAP_FOR_EXACT.save(
-        deps.storage,
-        &EphemeralSwapForExact {
-            amount_out,
-            pairs: pairs.clone(),
-            versions: path.versions.clone(),
-            token_path: path.token_path.clone(),
-            amounts_in: amounts_in.clone(),
-            position: 0,
-            swap_for_y: false,
-            to: to.clone(),
-        },
-    )?;
-
-    _swap_tokens_for_exact_tokens(
-        deps,
-        &env,
-        response,
-        pairs,
-        path.versions,
-        path.token_path,
-        amounts_in,
-        0,
-        token_next,
-        to,
-    )
-}
-
-#[allow(unused)]
-/// Swaps tokens for exact NATIVE while performing safety checks.
-pub fn swap_tokens_for_exact_native(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    amount_native_out: Uint128,
-    amount_in_max: Uint128,
-    path: Path,
-    to: String,
-    deadline: Uint64,
-) -> Result<Response> {
-    unimplemented!()
-}
-
-#[allow(unused)]
-/// Swaps NATIVE for exact tokens while performing safety checks.
-pub fn swap_native_for_exact_tokens(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    amount_out: Uint128,
-    path: Path,
-    to: String,
-    deadline: Uint64,
-) -> Result<Response> {
-    unimplemented!()
-}
-
-/// Unstuck tokens that are sent to this contract by mistake.
-///
-/// Only callable by the factory owner.
-pub fn sweep(
-    deps: DepsMut,
-    env: Env,
-    _info: MessageInfo,
-    token: TokenType,
-    to: String,
-    mut amount: Uint128,
-) -> Result<Response> {
-    let to = deps.api.addr_validate(&to)?;
-
-    match &token {
-        TokenType::NativeToken { denom } => {
-            amount = if amount == Uint128::MAX {
-                deps.querier
-                    .query_balance(env.contract.address, denom)?
-                    .amount
-            } else {
-                amount
-            };
-
-            let transfer_msg = _safe_transfer_native(&to, amount).expect("zero amount transfer");
-
-            Ok(Response::new().add_message(transfer_msg))
-        }
-        TokenType::CustomToken {
-            contract_addr,
-            token_code_hash,
-        } => {
-            amount = if amount == Uint128::MAX {
-                snip20::balance_query(
-                    deps.querier,
-                    env.contract.address.to_string(),
-                    PUBLIC_VIEWING_KEY.to_string(),
-                    32,
-                    token_code_hash.to_string(),
-                    contract_addr.to_string(),
-                )?
-                .amount
-            } else {
-                amount
-            };
-
-            let transfer_msg = _safe_transfer(&token, &to, amount)?.expect("zero amount transfer");
-
-            Ok(Response::new().add_message(transfer_msg))
-        }
-    }
-}
-
-#[allow(unused)]
-/// Unstuck LBTokens that are sent to this contract by mistake.
-///
-/// Only callable by the factory owner.
-pub fn sweep_lb_token(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    token: ContractInfo, // must be an LbToken
-    to: String,
-    ids: Vec<u32>,
-    amounts: Vec<Uint128>,
-) -> Result<Response> {
-    // TODO: define ILbToken
-    // Ok(Response::new().add_message(ILbToken.batch_transfer_from(
-    //     &env.contract.address,
-    //     &to,
-    //     &ids,
-    //     &amounts,
-    // )?))
-
-    todo!()
-}
-
-// function sweepLBToken(ILBToken lbToken, address to, uint256[] calldata ids, uint256[] calldata amounts)
-//     external
-//     override
-//     onlyFactoryOwner
-// {
-//     lbToken.batchTransferFrom(address(this), to, ids, amounts);
-// }
-
-/// Helper function to add liquidity.
-fn _add_liquidity(
-    deps: DepsMut,
-    env: Env,
-    response: Response,
-    liq: LiquidityParameters,
-    pair: ILbPair,
-) -> Result<Response> {
-    ensure(&env, liq.deadline.u64())?;
 
     if liq.delta_ids.len() != liq.distribution_x.len()
         || liq.delta_ids.len() != liq.distribution_y.len()
@@ -482,14 +100,10 @@ fn _add_liquidity(
         });
     }
 
-    let mut liquidity_configs = vec![LiquidityConfigurations::default(); liq.delta_ids.len()];
-    let mut deposit_ids = Vec::with_capacity(liq.delta_ids.len());
-
+    let pair = ILbPair(contract);
     let active_id = pair.get_active_id(deps.querier)?;
 
-    if liq.active_id_desired + liq.id_slippage < active_id
-        || active_id + liq.id_slippage < liq.active_id_desired
-    {
+    if liq.active_id_desired.abs_diff(active_id) > liq.id_slippage {
         return Err(Error::IdSlippageCaught {
             active_id_desired: liq.active_id_desired,
             id_slippage: liq.id_slippage,
@@ -497,382 +111,470 @@ fn _add_liquidity(
         });
     }
 
-    for (i, liquidity_config) in liquidity_configs.iter_mut().enumerate() {
-        let id: i64 = active_id as i64 + liq.delta_ids[i];
+    let deposit_ids = liq
+        .delta_ids
+        .iter()
+        .map(|delta_id| {
+            let id = delta_id.saturating_add(active_id.into());
+            u32::try_from(id)
+                .ok()
+                .filter(|id| *id <= U24::MAX)
+                .ok_or(Error::IdOverflows { id })
+        })
+        .collect::<Result<Vec<u32>>>()?;
 
-        deposit_ids.push(id as u32);
+    let liquidity_configs = deposit_ids
+        .iter()
+        .zip(liq.distribution_x.iter().zip(&liq.distribution_y))
+        .map(|(id, (x, y))| Ok(LiquidityConfigurations::new(x.u64(), y.u64(), *id)?))
+        .collect::<Result<Vec<_>>>()?;
 
-        *liquidity_config = LiquidityConfigurations::encode_params(
-            liq.distribution_x[i].u64(),
-            liq.distribution_y[i].u64(),
-            id as u32,
-        );
-    }
-
-    // NOTE: See reply in contract.rs for continuation of this function.
-
-    EPHEMERAL_ADD_LIQUIDITY.save(
+    PENDING.save(
         deps.storage,
-        &EphemeralAddLiquidity {
+        &Pending::AddLiquidity(AddLiquidity {
             amount_x_min: liq.amount_x_min,
             amount_y_min: liq.amount_y_min,
             deposit_ids,
-        },
+        }),
     )?;
 
-    let lb_pair_mint_msg = pair.mint(liq.to, liquidity_configs, liq.refund_to)?;
-    let response =
-        response.add_submessage(SubMsg::reply_on_success(lb_pair_mint_msg, MINT_REPLY_ID));
+    let mint = pair.execute(&lb_pair::ExecuteMsg::Mint {
+        to: liq.to,
+        liquidity_configs,
+        refund_to: liq.refund_to,
+    })?;
 
-    Ok(response)
+    Ok(Response::new()
+        .add_messages(token_x.transfer_from(liq.amount_x, &info.sender, &pair.address)?)
+        .add_messages(token_y.transfer_from(liq.amount_y, &info.sender, &pair.address)?)
+        .add_submessage(SubMsg::reply_on_success(mint, MINT_REPLY_ID)))
 }
 
-/// Helper function to return the amounts in.
-fn _get_amounts_in(
-    deps: Deps,
-    versions: Vec<Version>,
-    pairs: Vec<ILbPair>,
-    token_path: Vec<TokenType>,
-    amount_out: Uint128,
-) -> Result<Vec<Uint128>> {
-    let mut amounts_in: Vec<Uint128> = vec![Uint128::zero(); token_path.len()];
-    // Avoid doing -1, as `pairs.length == pairBinSteps.length-1`
-    amounts_in[pairs.len()] = amount_out;
+/// The pair has minted the liquidity. Checks that it is as much as the user wanted.
+pub fn liquidity_added(state: AddLiquidity, data: Binary) -> Result<Response> {
+    let lb_pair::MintResponse {
+        amounts_received,
+        amounts_left,
+        liquidity_minted,
+    } = from_binary(&data)?;
 
-    for i in (1..=pairs.len()).rev() {
-        let token = token_path[i - 1].clone();
-        let version = versions[i - 1].clone();
-        let pair = pairs[i - 1].clone();
+    let (amount_x_added, amount_y_added) = amounts_received.sub(amounts_left)?.decode();
+    let (amount_x_left, amount_y_left) = amounts_left.decode();
 
-        amounts_in[i - 1] = match version {
-            Version::V1 => unimplemented!(),
-            Version::V2 => unimplemented!(),
-            _ => {
-                get_swap_in(
-                    deps,
-                    pair.0.clone(),
-                    amounts_in[i],
-                    pair.get_token_x(deps.querier)? == token,
-                )?
-                .amount_in
-            }
-        }
-    }
+    check_amounts(
+        (amount_x_added.into(), amount_y_added.into()),
+        (state.amount_x_min, state.amount_y_min),
+    )?;
 
-    Ok(amounts_in)
+    Ok(Response::new().set_data(to_binary(&AddLiquidityResponse {
+        amount_x_added: amount_x_added.into(),
+        amount_y_added: amount_y_added.into(),
+        amount_x_left: amount_x_left.into(),
+        amount_y_left: amount_y_left.into(),
+        deposit_ids: state.deposit_ids,
+        liquidity_minted,
+    })?))
 }
 
-/// Helper function to remove liquidity.
-fn _remove_liquidity(
-    _deps: DepsMut,
-    _env: Env,
+/// Remove liquidity while performing safety checks.
+///
+/// The router burns the liquidity of the sender, who must have approved the router on the pair.
+///
+/// `token_x` and `token_y` can be in any order. `amount_x_min` belongs to `token_x`, and so does
+/// `amount_x` in the answer.
+pub fn remove_liquidity(
+    deps: DepsMut,
+    env: Env,
     info: MessageInfo,
-    pair: ILbPair,
-    _amount_x_min: Uint128,
-    _amount_y_min: Uint128,
+    token_x: ContractInfo,
+    token_y: ContractInfo,
+    bin_step: u16,
+    amount_x_min: Uint128,
+    amount_y_min: Uint128,
     ids: Vec<u32>,
     amounts: Vec<Uint256>,
-    to: Addr,
+    to: String,
+    deadline: Uint64,
 ) -> Result<Response> {
-    let burn_msg = pair.burn(info.sender.to_string(), to.to_string(), ids, amounts)?;
+    ensure(&env, deadline)?;
 
-    // NOTE: See reply in contract.rs for continuation of this function.
+    let (token_x, token_y): (TokenType, TokenType) = (token_x.into(), token_y.into());
+    let lb_pair = get_lb_pair(deps.as_ref(), &token_x, &token_y, bin_step)?;
 
-    Ok(Response::new().add_submessage(SubMsg::reply_on_success(burn_msg, BURN_REPLY_ID)))
+    PENDING.save(
+        deps.storage,
+        &Pending::RemoveLiquidity(RemoveLiquidity {
+            amount_x_min,
+            amount_y_min,
+            is_wrong_order: token_x.unique_key() != lb_pair.token_x.unique_key(),
+        }),
+    )?;
+
+    let burn = ILbPair(lb_pair.contract).execute(&lb_pair::ExecuteMsg::Burn {
+        from: info.sender.to_string(),
+        to,
+        ids,
+        amounts_to_burn: amounts,
+    })?;
+
+    Ok(Response::new().add_submessage(SubMsg::reply_on_success(burn, BURN_REPLY_ID)))
 }
 
-// NOTE: `amount_out` and `token` aren't used in LB, but might be needed to support other swap
-// types in the future.
+/// The pair has burned the liquidity. Checks that it paid as much as the user wanted.
+pub fn liquidity_removed(state: RemoveLiquidity, data: Binary) -> Result<Response> {
+    let lb_pair::BurnResponse { amounts } = from_binary(&data)?;
 
-/// Helper function to swap exact tokens for tokens.
-pub(crate) fn _swap_exact_tokens_for_tokens(
-    deps: DepsMut,
-    _env: &Env,
-    response: Response,
-    _amount_out: Uint128, // only used in Version::V1
-    pairs: Vec<ILbPair>,
-    versions: Vec<Version>,
-    token_path: Vec<TokenType>,
-    position: u32,
-    token_next: TokenType,
-    to: Addr,
-) -> Result<Response> {
-    let i = position as usize;
+    let mut total = Bytes32::default();
+    for amount in amounts {
+        total = total.add(amount)?;
+    }
 
-    let pair = pairs[i].clone();
-    let version = versions[i].clone();
+    let (mut amount_x, mut amount_y) = total.decode();
+    if state.is_wrong_order {
+        (amount_x, amount_y) = (amount_y, amount_x);
+    }
+    let (amount_x, amount_y) = (amount_x.into(), amount_y.into());
 
-    let _token = token_next;
-    let token_next = token_path[i + 1].clone();
+    check_amounts(
+        (amount_x, amount_y),
+        (state.amount_x_min, state.amount_y_min),
+    )?;
 
-    let recipient = if i + 1 == pairs.len() {
-        to
-    } else {
-        // we are sending the tokens obtained in the swap directly to the next lb_pair contract!
-        pairs[i + 1].address.clone()
-    };
+    Ok(Response::new().set_data(to_binary(&RemoveLiquidityResponse { amount_x, amount_y })?))
+}
 
-    match version {
-        Version::V1 => unimplemented!(),
-        Version::V2 => unimplemented!(),
-        _ => {
-            let swap_for_y = token_next == pair.get_token_y(deps.querier)?;
+/// Swaps tokens while performing safety checks, either for an exact amount in or for an exact
+/// amount out.
+pub fn swap(deps: DepsMut, env: Env, payment: Payment, msg: ExecuteMsg) -> Result<Response> {
+    match msg {
+        ExecuteMsg::SwapExactTokensForTokens {
+            amount_in,
+            amount_out_min,
+            path,
+            to,
+            deadline,
+        } => {
+            ensure(&env, deadline)?;
+            let (token_in, hops) = get_hops(deps.as_ref(), &path)?;
 
-            // TODO: annoying
-            EPHEMERAL_SWAP.update(deps.storage, |mut data| -> StdResult<_> {
-                data.swap_for_y = swap_for_y;
-                Ok(data)
-            })?;
+            // The user has decided how much to swap, so there cannot be any change.
+            if let Payment::Received { amount, .. } = &payment {
+                if *amount != amount_in {
+                    return Err(Error::WrongPaymentAmount {
+                        received: *amount,
+                        needed: amount_in,
+                    });
+                }
+            }
 
-            let lb_pair_swap_msg = pair.swap(swap_for_y, recipient.to_string())?;
-            let response =
-                response.add_submessage(SubMsg::reply_on_success(lb_pair_swap_msg, SWAP_REPLY_ID));
-
-            Ok(response)
+            start_swap(deps, payment, token_in, hops, amount_in, amount_out_min, to)
         }
-    }
-}
+        ExecuteMsg::SwapTokensForExactTokens {
+            amount_out,
+            amount_in_max,
+            path,
+            to,
+            deadline,
+        } => {
+            ensure(&env, deadline)?;
+            let (token_in, hops) = get_hops(deps.as_ref(), &path)?;
+            let amount_in = get_amount_in(deps.as_ref(), &hops, amount_out)?;
 
-// NOTE: `amounts_in` and `token` aren't used in LB, but might be needed to support other swaps in
-// the future.
+            if amount_in > amount_in_max {
+                return Err(Error::MaxAmountInExceeded {
+                    amount_in_max,
+                    amount_in,
+                });
+            }
 
-/// Helper function to swap tokens for exact tokens
-pub(crate) fn _swap_tokens_for_exact_tokens(
-    deps: DepsMut,
-    _env: &Env,
-    response: Response,
-    pairs: Vec<ILbPair>,
-    versions: Vec<Version>,
-    token_path: Vec<TokenType>,
-    _amounts_in: Vec<Uint128>, // only used in V1
-    position: u32,
-    token_next: TokenType,
-    to: Addr,
-) -> Result<Response> {
-    let i = position as usize;
-
-    let pair = pairs[i].clone();
-    let version = versions[i].clone();
-
-    let _token = token_next;
-    let token_next = token_path[i + 1].clone();
-
-    let recipient = if i + 1 == pairs.len() {
-        to
-    } else {
-        // we are sending the tokens obtained in the swap directly to the next lb_pair contract!
-        pairs[i + 1].address.clone()
-    };
-
-    match version {
-        Version::V1 => unimplemented!(),
-        Version::V2 => unimplemented!(),
-        _ => {
-            let swap_for_y = token_next == pair.get_token_y(deps.querier)?;
-
-            // TODO: annoying
-            EPHEMERAL_SWAP.update(deps.storage, |mut data| -> StdResult<_> {
-                data.swap_for_y = swap_for_y;
-                Ok(data)
-            })?;
-
-            let lb_pair_swap_msg = pair.swap(swap_for_y, recipient.to_string())?;
-            let response = response.add_submessage(SubMsg::reply_on_success(
-                lb_pair_swap_msg,
-                SWAP_FOR_EXACT_REPLY_ID,
-            ));
-
-            Ok(response)
+            start_swap(deps, payment, token_in, hops, amount_in, amount_out, to)
         }
+        _ => Err(Error::NotASwap),
     }
 }
 
-/// Helper function to return the address of the LBPair.
-///
-/// Revert if the pair is not created yet.
-fn _get_lb_pair_information(
-    deps: Deps,
-    token_x: TokenType,
-    token_y: TokenType,
-    bin_step: u16,
-    version: Version,
-) -> Result<ContractInfo> {
-    // NOTE: We are following the joe-v2 versioning, starting from V2_2.
-
-    if version == Version::V2 {
-        unimplemented!()
-    } else if version == Version::V2_1 {
-        unimplemented!()
-    } else {
-        let factory = FACTORY_V2_2.load(deps.storage)?;
-
-        let lb_pair_information =
-            factory.get_lb_pair_information(deps.querier, token_x, token_y, bin_step)?;
-
-        Ok(lb_pair_information.lb_pair.contract)
+/// Pays the first pair and asks it to swap.
+fn start_swap(
+    deps: DepsMut,
+    payment: Payment,
+    token_in: TokenType,
+    hops: Vec<Hop>,
+    amount_in: Uint128,
+    amount_out_min: Uint128,
+    to: String,
+) -> Result<Response> {
+    if amount_in.is_zero() {
+        return Err(Error::ZeroAmount);
     }
 
-    // TODO: is this possible in our case?
-    // if (lbPair == address(0)) {
-    //     revert LBRouter__PairNotCreated(address(tokenX), address(tokenY), binStep);
-    // }
-}
+    let to = deps.api.addr_validate(&to)?;
+    let first_pair = &hops[0].pair.address;
 
-/// Helper function to return the address of the pair (v1 or v2, according to `binStep`).
-///
-/// Revert if the pair is not created yet.
-fn _get_pair(
-    deps: Deps,
-    token_x: TokenType,
-    token_y: TokenType,
-    bin_step: u16,
-    version: Version,
-) -> Result<ContractInfo> {
-    if version == Version::V1 {
-        unimplemented!()
-    } else {
-        _get_lb_pair_information(deps, token_x, token_y, bin_step, version)
-    }
-}
-
-/// Helper function to return a list of pairs.
-fn _get_pairs(
-    deps: Deps,
-    pair_bin_steps: Vec<u16>,
-    versions: Vec<Version>,
-    token_path: Vec<TokenType>, // contracts that implements the snip20 interface
-) -> Result<Vec<ILbPair>> {
-    let mut pairs: Vec<ILbPair> = Vec::with_capacity(pair_bin_steps.len());
-    let mut token: TokenType;
-    let mut token_next = token_path[0].clone();
-
-    for i in 0..pair_bin_steps.len() {
-        token = token_next;
-        token_next = token_path[i + 1].clone();
-
-        pairs.push(ILbPair(_get_pair(
-            deps,
-            token.clone(),
-            token_next.clone(),
-            pair_bin_steps[i],
-            versions[i].clone(),
-        )?));
-    }
-
-    Ok(pairs)
-}
-
-// TODO: check out what "safeTransfer" does in ERC20. I think SNIP20 has the same safety already.
-
-/// Helper function to transfer tokens to `to`.
-fn _safe_transfer(token: &TokenType, to: &Addr, amount: Uint128) -> StdResult<Option<CosmosMsg>> {
-    if amount == Uint128::zero() {
-        return Ok(None);
-    }
-
-    // TODO: Handle the TokenType::Native case.
-
-    Ok(Some(snip20::transfer_msg(
-        to.to_string(),
-        amount,
-        None,
-        None,
-        32,
-        token.code_hash().to_string(),
-        token.address().to_string(),
-    )?))
-}
-
-/// Helper function to transfer tokens from `from` to `to`.
-fn _safe_transfer_from(
-    token: &TokenType,
-    from: &Addr,
-    to: &Addr,
-    amount: Uint128,
-) -> StdResult<Option<CosmosMsg>> {
-    if amount == Uint128::zero() {
-        return Ok(None);
-    }
-
-    // TODO: Handle the TokenType::Native case.
-
-    Ok(Some(snip20::transfer_from_msg(
-        from.to_string(),
-        to.to_string(),
-        amount,
-        None,
-        None,
-        32,
-        token.code_hash().to_string(),
-        token.address().to_string(),
-    )?))
-}
-
-// NOTE: These "native" functions are for working with any token supporting `withdraw` & `redeem`.
-// We are highly unlikely to use them on Secret!
-
-/// Helper function to transfer NATIVE to `to`.
-fn _safe_transfer_native(to: &Addr, amount: Uint128) -> Option<BankMsg> {
-    if amount == Uint128::zero() {
-        return None;
-    }
-
-    // TODO: be able to handle other denoms
-
-    Some(BankMsg::Send {
-        to_address: to.to_string(),
-        amount: vec![Coin {
-            denom: "uscrt".to_string(),
+    let response = match payment {
+        Payment::Allowance(owner) => {
+            Response::new().add_messages(token_in.transfer_from(amount_in, &owner, first_pair)?)
+        }
+        Payment::Received {
+            token,
+            owner,
             amount,
-        }],
+        } => {
+            if token.as_str() != token_in.unique_key() {
+                return Err(Error::WrongPayment);
+            }
+            let change = amount
+                .checked_sub(amount_in)
+                .map_err(|_| Error::WrongPaymentAmount {
+                    received: amount,
+                    needed: amount_in,
+                })?;
+
+            Response::new()
+                .add_messages(token_in.transfer(amount_in, first_pair)?)
+                .add_messages(token_in.transfer(change, &owner)?)
+        }
+    };
+
+    let state = Swap {
+        amount_in,
+        amount_out_min,
+        hops,
+        position: 0,
+        to,
+    };
+
+    Ok(response.add_submessage(next_swap(deps, state)?))
+}
+
+/// Asks the pair at the current position to swap what it has received.
+fn next_swap(deps: DepsMut, state: Swap) -> Result<SubMsg> {
+    let position = state.position as usize;
+    let Hop { pair, swap_for_y } = &state.hops[position];
+
+    // Each pair pays the next one directly.
+    let recipient = match state.hops.get(position + 1) {
+        Some(next) => &next.pair.address,
+        None => &state.to,
+    };
+
+    let msg = pair.execute(&lb_pair::ExecuteMsg::Swap {
+        swap_for_y: *swap_for_y,
+        to: recipient.to_string(),
+    })?;
+    PENDING.save(deps.storage, &Pending::Swap(state))?;
+
+    Ok(SubMsg::reply_on_success(msg, SWAP_REPLY_ID))
+}
+
+/// A pair has swapped. Goes on with the next one, or checks that the user got enough.
+pub fn swapped(deps: DepsMut, mut state: Swap, data: Binary) -> Result<Response> {
+    state.position += 1;
+
+    if (state.position as usize) < state.hops.len() {
+        return Ok(Response::new().add_submessage(next_swap(deps, state)?));
+    }
+
+    let amounts_out: Bytes32 = data
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error::InvalidReplyData)?;
+    // One of the two is zero.
+    let (amount_x_out, amount_y_out) = amounts_out.decode();
+    let amount_out = Uint128::new(amount_x_out.max(amount_y_out));
+
+    if amount_out < state.amount_out_min {
+        return Err(Error::InsufficientAmountOut {
+            amount_out_min: state.amount_out_min,
+            amount_out,
+        });
+    }
+
+    Ok(Response::new().set_data(to_binary(&SwapResponse {
+        amount_in: state.amount_in,
+        amount_out,
+    })?))
+}
+
+/// Unstuck tokens that are sent to this contract by mistake.
+///
+/// Only callable by the factory owner.
+pub fn sweep(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    token: TokenType,
+    to: String,
+    amount: Uint128,
+) -> Result<Response> {
+    only_factory_owner(deps.as_ref(), &info.sender)?;
+    let to = deps.api.addr_validate(&to)?;
+
+    let amount = if amount == Uint128::MAX {
+        let viewing_key = viewing_key(deps.as_ref(), &token.unique_key())?;
+        token.query_balance(deps.as_ref(), env.contract.address.to_string(), viewing_key)?
+    } else {
+        amount
+    };
+    if amount.is_zero() {
+        return Err(Error::ZeroAmount);
+    }
+
+    Ok(match token {
+        // The router does not accept native coins, but nobody can stop a plain bank transfer.
+        TokenType::NativeToken { denom } => Response::new().add_message(BankMsg::Send {
+            to_address: to.to_string(),
+            amount: vec![Coin { denom, amount }],
+        }),
+        token => Response::new().add_messages(token.transfer(amount, &to)?),
     })
 }
 
-#[allow(unused)]
+/// Unstuck LBTokens that are sent to this contract by mistake.
+///
+/// Only callable by the factory owner.
+pub fn sweep_lb_token(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    token: ContractInfo,
+    to: String,
+    ids: Vec<u32>,
+    amounts: Vec<Uint256>,
+) -> Result<Response> {
+    only_factory_owner(deps.as_ref(), &info.sender)?;
 
-/// Helper function to deposit and transfer WNative to `to`.
-fn _w_native_deposit_and_transfer(to: &Addr, amount: Uint128) -> StdResult<Option<Vec<CosmosMsg>>> {
-    if amount == Uint128::zero() {
-        return Ok(None);
-    }
+    let msg = ILbPair(token).execute(&lb_pair::ExecuteMsg::BatchTransferFrom {
+        from: env.contract.address.to_string(),
+        to,
+        ids,
+        amounts,
+    })?;
 
-    // this information should be stored in the contract, or given as a function argument
-    let sscrt: TokenType = todo!();
-
-    let deposit = snip20::deposit_msg(
-        amount,
-        None,
-        32,
-        sscrt.code_hash(),
-        sscrt.address().to_string(),
-    )?;
-    let transfer = _safe_transfer(&sscrt, to, amount)?.expect("amount can't be zero");
-
-    Ok(Some(vec![deposit, transfer]))
+    Ok(Response::new().add_message(msg))
 }
 
-#[allow(unused)]
+/// Lets a token tell the router about payments, and lets the router look up its own balance.
+///
+/// Anybody can do this for any contract.
+pub fn register(deps: Deps, env: &Env, address: &str, code_hash: String) -> Result<Response> {
+    let token = deps.api.addr_validate(address)?;
 
-/// Helper function to withdraw and transfer WNative to `to`.
-fn _w_native_withdraw_and_transfer(
-    to: &Addr,
-    amount: Uint128,
-) -> StdResult<Option<Vec<CosmosMsg>>> {
-    if amount == Uint128::zero() {
-        return Ok(None);
+    Ok(Response::new()
+        .add_message(register_receive_msg(
+            env.contract.code_hash.clone(),
+            None,
+            0,
+            code_hash.clone(),
+            token.to_string(),
+        )?)
+        .add_message(set_viewing_key_msg(
+            viewing_key(deps, token.as_str())?,
+            None,
+            0,
+            code_hash,
+            token.to_string(),
+        )?))
+}
+
+/// The key to the balance of the router in this token.
+///
+/// The transfers of all users who swap can be read with it, so every contract gets its own. It
+/// could be a malicious one that only pretends to be a token.
+fn viewing_key(deps: Deps, token: &str) -> StdResult<String> {
+    let mut input = SECRET.load(deps.storage)?.to_vec();
+    input.extend_from_slice(token.as_bytes());
+    Ok(Binary::from(sha_256(&input)).to_base64())
+}
+
+fn only_factory_owner(deps: Deps, sender: &Addr) -> Result<()> {
+    if FACTORY_V2_2.load(deps.storage)?.get_owner(deps.querier)? != *sender {
+        return Err(Error::NotFactoryOwner);
+    }
+    Ok(())
+}
+
+/// Returns an error if the deadline has passed.
+fn ensure(env: &Env, deadline: Uint64) -> Result<()> {
+    let (deadline, timestamp) = (deadline.u64(), env.block.time.seconds());
+    if timestamp > deadline {
+        return Err(Error::DeadlineExceeded {
+            deadline,
+            timestamp,
+        });
+    }
+    Ok(())
+}
+
+/// Returns an error if there is less of a token than the user wants.
+fn check_amounts(amounts: (Uint128, Uint128), minimums: (Uint128, Uint128)) -> Result<()> {
+    if amounts.0 < minimums.0 || amounts.1 < minimums.1 {
+        return Err(Error::AmountSlippageCaught {
+            amount_x_min: minimums.0,
+            amount_x: amounts.0,
+            amount_y_min: minimums.1,
+            amount_y: amounts.1,
+        });
+    }
+    Ok(())
+}
+
+/// The pair as the factory knows it. An error if the factory has not created it.
+fn get_lb_pair(
+    deps: Deps,
+    token_x: &TokenType,
+    token_y: &TokenType,
+    bin_step: u16,
+) -> Result<LbPair> {
+    Ok(FACTORY_V2_2
+        .load(deps.storage)?
+        .get_lb_pair_information(deps.querier, token_x.clone(), token_y.clone(), bin_step)?
+        .lb_pair)
+}
+
+/// Looks up the pairs of a path. Returns them with the first token of the path, which has the code
+/// hash that the factory knows.
+fn get_hops(deps: Deps, path: &Path) -> Result<(TokenType, Vec<Hop>)> {
+    if path.pair_bin_steps.is_empty()
+        || path.versions.len() != path.pair_bin_steps.len()
+        || path.token_path.len() != path.pair_bin_steps.len() + 1
+    {
+        return Err(Error::LengthsMismatch);
     }
 
-    let sscrt: TokenType = todo!();
+    let mut token_in = None;
+    let mut hops = Vec::with_capacity(path.pair_bin_steps.len());
 
-    let withdraw = snip20::redeem_msg(
-        amount,
-        Some("uscrt".to_string()),
-        None,
-        32,
-        sscrt.code_hash(),
-        sscrt.address().to_string(),
-    )?;
-    let transfer = _safe_transfer_native(to, amount).expect("amount can't be zero");
+    for (tokens, bin_step) in path.token_path.windows(2).zip(&path.pair_bin_steps) {
+        let lb_pair = get_lb_pair(deps, &tokens[0], &tokens[1], *bin_step)?;
+        let swap_for_y = tokens[1].unique_key() == lb_pair.token_y.unique_key();
 
-    Ok(Some(vec![withdraw, transfer.into()]))
+        token_in.get_or_insert(if swap_for_y {
+            lb_pair.token_x
+        } else {
+            lb_pair.token_y
+        });
+        hops.push(Hop {
+            pair: ILbPair(lb_pair.contract),
+            swap_for_y,
+        });
+    }
+
+    Ok((token_in.ok_or(Error::LengthsMismatch)?, hops))
+}
+
+/// How much has to go in, so that `amount_out` comes out after the last swap.
+fn get_amount_in(deps: Deps, hops: &[Hop], amount_out: Uint128) -> Result<Uint128> {
+    let mut amount = amount_out;
+
+    for Hop { pair, swap_for_y } in hops.iter().rev() {
+        let quote = pair.get_swap_in(deps.querier, amount, *swap_for_y)?;
+        if !quote.amount_out_left.is_zero() {
+            return Err(Error::OutOfLiquidity {
+                amount_out_left: quote.amount_out_left,
+            });
+        }
+        amount = quote.amount_in;
+    }
+
+    Ok(amount)
 }

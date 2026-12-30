@@ -1,7 +1,12 @@
 //! # Liquidity Book Base Hooks Contract
 //!
-//! Base contract for LBPair hooks.
-//! This contract is meant to be inherited by any contract that wants to implement LBPair hooks.
+//! Base contract for LBPair hooks: it accepts every call of its pair and does nothing.
+//!
+//! To write your own hooks, copy this crate and fill in the functions of the `execute` module. By
+//! the time they run, `contract::execute` has checked that the caller is the linked pair.
+//!
+//! An error in a hook reverts the action of the user too. Hooks that can fail can stop deposits,
+//! swaps and withdrawals.
 
 pub mod contract;
 pub mod execute;

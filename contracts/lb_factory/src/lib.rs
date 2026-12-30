@@ -1,8 +1,10 @@
 //! # Liquidity Book Factory
 //!
 //! Contract used to deploy and register new LBPairs.
-//! Enables setting fee parameters, flashloan fees and LBPair implementation.
-//! Unless the `isOpen` is `true`, only the owner of the factory can create pairs.
+//! Enables setting fee parameters, hooks and the LBPair implementation.
+//! Unless a preset is open, only the owner of the factory can create pairs with it.
+//!
+//! The owner of the factory also controls the pairs and the router.
 
 mod contract;
 

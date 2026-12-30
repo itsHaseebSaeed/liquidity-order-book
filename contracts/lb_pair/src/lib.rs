@@ -5,10 +5,9 @@
 mod contract;
 mod execute;
 mod helper;
+mod lb_token;
 mod query;
 mod state;
-
-mod lb_token;
 
 pub use contract::{execute, instantiate, query, reply};
 

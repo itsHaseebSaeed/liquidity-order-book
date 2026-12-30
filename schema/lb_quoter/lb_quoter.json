@@ -1,31 +1,21 @@
 {
-  "contract_name": "lb-schema",
+  "contract_name": "lb_quoter",
   "contract_version": "0.1.0",
   "idl_version": "1.0.0",
   "instantiate": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "InstantiateMsg",
     "type": "object",
+    "required": [
+      "factory_v2_2",
+      "router_v2_2"
+    ],
     "properties": {
       "factory_v2_2": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/RawContract"
-          },
-          {
-            "type": "null"
-          }
-        ]
+        "$ref": "#/definitions/RawContract"
       },
       "router_v2_2": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/RawContract"
-          },
-          {
-            "type": "null"
-          }
-        ]
+        "$ref": "#/definitions/RawContract"
       }
     },
     "additionalProperties": false,
@@ -49,12 +39,7 @@
       }
     }
   },
-  "execute": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "ExecuteMsg",
-    "type": "object",
-    "additionalProperties": false
-  },
+  "execute": null,
   "query": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "QueryMsg",
@@ -209,6 +194,7 @@
     "find_best_path_from_amount_in": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "Quote",
+      "description": "The best way to swap along a route. `route`, `bin_steps` and `versions` are what the router needs as its `Path`.",
       "type": "object",
       "required": [
         "amounts",
@@ -221,6 +207,7 @@
       ],
       "properties": {
         "amounts": {
+          "description": "The amount of each token on the route, from what goes in to what comes out.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/Uint128"
@@ -235,12 +222,14 @@
           }
         },
         "fees": {
+          "description": "The fee of each swap, as a part of the amount that goes in: 1e18 is 100%.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/Uint128"
           }
         },
         "pairs": {
+          "description": "The pair of each swap.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/ContractInfo"
@@ -259,6 +248,7 @@
           }
         },
         "virtual_amounts_without_slippage": {
+          "description": "The same, if every swap happened at the current price of its pair.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/Uint128"
@@ -342,12 +332,9 @@
           "type": "string"
         },
         "Version": {
-          "description": "This enum represents the version of the pair requested - V1: Joe V1 pair - V2: LB pair V2. Also called legacyPair - V2_1: LB pair V2.1 - V2_2: LB pair V2.2 (current version)",
+          "description": "The version of a pair. There is only one at the moment, with the number that it has in joe-v2.",
           "type": "string",
           "enum": [
-            "v1",
-            "v2",
-            "v2_1",
             "v2_2"
           ]
         }
@@ -356,6 +343,7 @@
     "find_best_path_from_amount_out": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "Quote",
+      "description": "The best way to swap along a route. `route`, `bin_steps` and `versions` are what the router needs as its `Path`.",
       "type": "object",
       "required": [
         "amounts",
@@ -368,6 +356,7 @@
       ],
       "properties": {
         "amounts": {
+          "description": "The amount of each token on the route, from what goes in to what comes out.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/Uint128"
@@ -382,12 +371,14 @@
           }
         },
         "fees": {
+          "description": "The fee of each swap, as a part of the amount that goes in: 1e18 is 100%.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/Uint128"
           }
         },
         "pairs": {
+          "description": "The pair of each swap.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/ContractInfo"
@@ -406,6 +397,7 @@
           }
         },
         "virtual_amounts_without_slippage": {
+          "description": "The same, if every swap happened at the current price of its pair.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/Uint128"
@@ -489,12 +481,9 @@
           "type": "string"
         },
         "Version": {
-          "description": "This enum represents the version of the pair requested - V1: Joe V1 pair - V2: LB pair V2. Also called legacyPair - V2_1: LB pair V2.1 - V2_2: LB pair V2.2 (current version)",
+          "description": "The version of a pair. There is only one at the moment, with the number that it has in joe-v2.",
           "type": "string",
           "enum": [
-            "v1",
-            "v2",
-            "v2_1",
             "v2_2"
           ]
         }
@@ -504,16 +493,12 @@
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "FactoryV2_2Response",
       "type": "object",
+      "required": [
+        "factory_v2_2"
+      ],
       "properties": {
         "factory_v2_2": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ContractInfo"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/ContractInfo"
         }
       },
       "additionalProperties": false,
@@ -544,16 +529,12 @@
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "RouterV2_2Response",
       "type": "object",
+      "required": [
+        "router_v2_2"
+      ],
       "properties": {
         "router_v2_2": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ContractInfo"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/ContractInfo"
         }
       },
       "additionalProperties": false,

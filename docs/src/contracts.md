@@ -1,8 +1,8 @@
 # Contracts
 
-## Interfaces
+Which messages need a permission: [Who Can Call What](./contracts/access.md).
 
-**[ILBFlashLoanCallback](/liquidity-book/docs/api/liquidity_book/interfaces/lb_flash_loan_callback/index.html)**
+## Interfaces
 
 **[ILBFactory](/liquidity-book/docs/api/liquidity_book/interfaces/lb_factory/index.html)**
 
@@ -10,9 +10,11 @@
 
 **[ILBPair](/liquidity-book/docs/api/liquidity_book/interfaces/lb_pair/index.html)**
 
+**[ILBQuoter](/liquidity-book/docs/api/liquidity_book/interfaces/lb_quoter/index.html)**
+
 **[ILBRouter](/liquidity-book/docs/api/liquidity_book/interfaces/lb_router/index.html)**
 
-**[ILBToken](/liquidity-book/docs/api/liquidity_book/interfaces/lb_token2/index.html)**
+**[ILBToken](/liquidity-book/docs/api/liquidity_book/interfaces/lb_token/index.html)**
 
 ## Libraries
 
@@ -59,5 +61,3 @@
 **[LBQuoter](/liquidity-book/docs/api/lb_quoter/index.html)**
 
 **[LBRouter](/liquidity-book/docs/api/lb_router/index.html)**
-
-**[LBToken](/liquidity-book/docs/api/lb_token2/index.html)**

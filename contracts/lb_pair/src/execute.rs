@@ -1,31 +1,20 @@
-use crate::{
-    contract::FLASH_LOAN_REPLY_ID,
-    helper::*,
-    lb_token::{_burn, _mint, total_supply},
-    state::*,
-    Error, Result,
-};
+use crate::{helper::*, lb_token, state::*, Error, Result};
 use cosmwasm_std::{
-    to_binary, wasm_execute, Addr, Binary, ContractInfo, CosmosMsg, Deps, DepsMut, Empty, Env,
-    Event, MessageInfo, Response, StdError, StdResult, SubMsg, Uint128, Uint256, WasmMsg,
+    to_binary, Addr, Binary, ContractInfo, Deps, DepsMut, Env, Event, MessageInfo, Response,
+    Storage, Uint256, WasmMsg,
 };
 use ethnum::U256;
-use liquidity_book::libraries::hooks::HooksParameters;
 use liquidity_book::{
+    core::TokenType,
     interfaces::{
-        lb_flash_loan_callback,
-        lb_hooks::ILbHooks,
-        lb_pair::{self, *},
-        lb_token::{
-            self,
-            state_structs::{TokenAmount, TokenIdBalance},
-            LbTokenEventExt,
-        },
+        lb_hooks::{self, ILbHooks},
+        lb_pair::*,
+        lb_token::LbTokenEventExt,
     },
     libraries::{
-        constants::PRECISION,
-        hooks,
+        hooks::{self, HooksParameters},
         math::{
+            sample_math::OracleSample,
             u24::U24,
             uint256_to_u256::{ConvertU256, ConvertUint256},
         },
@@ -33,16 +22,124 @@ use liquidity_book::{
         PriceHelper, U256x256Math,
     },
 };
-use std::ops::Add;
-use std::ops::Div;
 
-static MAX_TOTAL_FEE: u128 = 100_000_000_000_000_000; // 10% of 1e18
+const ZERO: Bytes32 = [0u8; 32];
 
-#[derive(Clone, Debug)]
-pub struct MintArrays {
-    pub ids: Vec<u32>,
-    pub amounts: Vec<Bytes32>,
-    pub liquidity_minted: Vec<U256>,
+/// The call to the hooks contract that must happen before this action, if there is one.
+///
+/// Nothing is checked here: if the action turns out to be impossible, the call is reverted too.
+pub fn before_hook(
+    deps: Deps,
+    env: &Env,
+    sender: &Addr,
+    msg: &ExecuteMsg,
+) -> Result<Option<WasmMsg>> {
+    let Some(hooks) = HOOKS_PARAMETERS.load(deps.storage)? else {
+        return Ok(None);
+    };
+    let sender = sender.to_string();
+
+    let (flag, call) = match msg.clone() {
+        ExecuteMsg::Swap { swap_for_y, to } if hooks.has_flag(hooks::BEFORE_SWAP) => (
+            hooks::BEFORE_SWAP,
+            lb_hooks::ExecuteMsg::BeforeSwap {
+                sender,
+                to,
+                swap_for_y,
+                amounts_in: received_for_swap(deps, env, swap_for_y)?,
+            },
+        ),
+        ExecuteMsg::Mint {
+            to,
+            liquidity_configs,
+            ..
+        } if hooks.has_flag(hooks::BEFORE_MINT) => (
+            hooks::BEFORE_MINT,
+            lb_hooks::ExecuteMsg::BeforeMint {
+                sender,
+                to,
+                liquidity_configs: liquidity_configs.into_iter().map(|c| c.0).collect(),
+                amounts_received: received(deps, env)?,
+            },
+        ),
+        ExecuteMsg::Burn {
+            from,
+            to,
+            ids,
+            amounts_to_burn,
+        } => (
+            hooks::BEFORE_BURN,
+            lb_hooks::ExecuteMsg::BeforeBurn {
+                sender,
+                from,
+                to,
+                ids,
+                amounts_to_burn,
+            },
+        ),
+        ExecuteMsg::BatchTransferFrom {
+            from,
+            to,
+            ids,
+            amounts,
+        } => (
+            hooks::BEFORE_TRANSFER,
+            lb_hooks::ExecuteMsg::BeforeBatchTransferFrom {
+                sender,
+                from,
+                to,
+                ids,
+                amounts,
+            },
+        ),
+        _ => return Ok(None),
+    };
+
+    Ok(hooks::notify(&Some(hooks), flag, || call)?)
+}
+
+/// Runs one of the actions that can have a hook before them, after that hook.
+pub fn run(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> Result<Response> {
+    match msg {
+        ExecuteMsg::Swap { swap_for_y, to } => swap(deps, env, info, swap_for_y, to),
+        ExecuteMsg::Mint {
+            to,
+            liquidity_configs,
+            refund_to,
+        } => mint(deps, env, info, to, liquidity_configs, refund_to),
+        ExecuteMsg::Burn {
+            from,
+            to,
+            ids,
+            amounts_to_burn,
+        } => burn(deps, env, info, from, to, ids, amounts_to_burn),
+        ExecuteMsg::BatchTransferFrom {
+            from,
+            to,
+            ids,
+            amounts,
+        } => batch_transfer_from(deps, env, info, from, to, ids, amounts),
+        _ => Err(Error::InvalidInput),
+    }
+}
+
+/// The tokens that somebody has sent to the pair, and that are not accounted for yet.
+fn received(deps: Deps, env: &Env) -> Result<Bytes32> {
+    let (balance_x, balance_y) = query_balances(deps, env)?;
+
+    Ok(RESERVES
+        .load(deps.storage)?
+        .received(balance_x, balance_y)?)
+}
+
+/// Like `received`, but only for the token that a swap in this direction takes.
+fn received_for_swap(deps: Deps, env: &Env, swap_for_y: bool) -> Result<Bytes32> {
+    let received = received(deps, env)?;
+
+    Ok(Bytes32::encode_alt(
+        received.decode_alt(swap_for_y),
+        swap_for_y,
+    ))
 }
 
 /// Swap tokens iterating over the bins until the entire amount is swapped.
@@ -65,159 +162,26 @@ pub struct MintArrays {
 /// # Returns
 ///
 /// * `amounts_out` - The encoded amounts of token X and token Y sent to `to`
-pub fn swap(
+fn swap(
     deps: DepsMut,
     env: Env,
     info: MessageInfo,
     swap_for_y: bool,
     to: String,
 ) -> Result<Response> {
-    let mut response = Response::new();
+    let to = validate_recipient(deps.as_ref(), &env, &to)?;
 
-    let to = deps.api.addr_validate(&to)?;
-
-    let hooks_parameters = HOOKS_PARAMETERS.load(deps.storage)?;
-
-    let mut reserves = RESERVES.load(deps.storage)?;
-    let mut protocol_fees = PROTOCOL_FEES.load(deps.storage)?;
-
-    let mut amounts_out: [u8; 32] = [0; 32];
-
-    let token_x = TOKEN_X.load(deps.storage)?;
-    let token_y = TOKEN_Y.load(deps.storage)?;
-    let viewing_key = VIEWING_KEY.load(deps.storage)?;
-
-    // NOTE: These balance queries should never fail.
-    // A few different options here...
-
-    // Most direct way (I kind of prefer, but doesn't work for "native" tokens):
-    // let Balance {
-    //     amount: token_x_balance,
-    // } = deps.querier.query_wasm_smart::<Balance>(
-    //     token_x.code_hash(),
-    //     token_x.address(),
-    //     &snip20::QueryMsg::Balance {
-    //         address: env.contract.address.to_string(),
-    //         key: state.viewing_key.to_string(),
-    //     },
-    // )?;
-    // let Balance {
-    //     amount: token_y_balance,
-    // } = deps.querier.query_wasm_smart::<Balance>(
-    //     token_y.code_hash(),
-    //     token_y.address(),
-    //     &snip20::QueryMsg::Balance {
-    //         address: env.contract.address.to_string(),
-    //         key: state.viewing_key.to_string(),
-    //     },
-    // )?;
-
-    // Shade way (method on TokenType):
-    let token_x_balance = token_x.query_balance(
-        deps.as_ref(),
-        env.contract.address.to_string(),
-        viewing_key.to_string(),
-    )?;
-    let token_y_balance = token_y.query_balance(
-        deps.as_ref(),
-        env.contract.address.to_string(),
-        viewing_key.to_string(),
-    )?;
-
-    // Internal helper function (not much better because we need so many args):
-    // let token_x_balance = _balance_of(
-    //     deps.querier,
-    //     env,
-    //     &token_x.into_contract_info().unwrap(),
-    //     state.viewing_key.to_string(),
-    // );
-    // let token_x_balance = _balance_of(
-    //     deps.querier,
-    //     env,
-    //     &token_x.into_contract_info().unwrap(),
-    //     state.viewing_key.to_string(),
-    // );
-
-    // secret-toolkit approach (I don't like this as much, but at least it would
-    // return an "unaithorized" error instead of a serialization error)
-    // there's a typo in secret_toolkit::snip20...
-    // let token_x_balance = secret_toolkit::snip20::balance_query(
-    //     deps.querier,
-    //     env.contract.address.to_string(),
-    //     state.viewing_key.to_string(),
-    //     1,
-    //     token_x.code_hash(),
-    //     token_x.address().to_string(),
-    // )?;
-    // let token_y_balance = secret_toolkit::snip20::balance_query(
-    //     deps.querier,
-    //     env.contract.address.to_string(),
-    //     state.viewing_key.to_string(),
-    //     1,
-    //     token_y.code_hash(),
-    //     token_y.address().to_string(),
-    // )?;
-
-    // Yet another approach. Saved just in case.
-    // let res = deps
-    //     .querier
-    //     .query_wasm_smart::<snip20::query::AuthenticatedQueryResponse>(
-    //         state.token_x.code_hash(),
-    //         state.token_x.address(),
-    //         &snip20::QueryMsg::Balance {
-    //             address: env.contract.address.to_string(),
-    //             key: state.viewing_key.to_string(),
-    //         },
-    //     )?;
-    //
-    // let token_x_balance = match res {
-    //     snip20::query::AuthenticatedQueryResponse::Balance { amount } => amount,
-    //     snip20::query::AuthenticatedQueryResponse::ViewingKeyError { msg } => panic!("{msg}"),
-    //     _ => panic!("idk lol"),
-    // };
-    //
-    // let res = deps
-    //     .querier
-    //     .query_wasm_smart::<snip20::query::AuthenticatedQueryResponse>(
-    //         state.token_y.code_hash(),
-    //         state.token_y.address(),
-    //         &snip20::QueryMsg::Balance {
-    //             address: env.contract.address.to_string(),
-    //             key: state.viewing_key.to_string(),
-    //         },
-    //     )?;
-    //
-    // let token_y_balance = match res {
-    //     snip20::query::AuthenticatedQueryResponse::Balance { amount } => amount,
-    //     snip20::query::AuthenticatedQueryResponse::ViewingKeyError { msg } => panic!("{msg}"),
-    //     _ => panic!("idk lol"),
-    // };
-
-    let mut amounts_left = if swap_for_y {
-        reserves.received_x(token_x_balance.u128())
-    } else {
-        reserves.received_y(token_y_balance.u128())
-    };
-
-    if amounts_left == [0; 32] {
+    let mut amounts_left = received_for_swap(deps.as_ref(), &env, swap_for_y)?;
+    if amounts_left == ZERO {
         return Err(Error::InsufficientAmountIn);
-    };
-
-    if let Some(before_swap_hook) = hooks::before_swap(
-        hooks_parameters.clone(),
-        &info.sender,
-        &to,
-        swap_for_y,
-        amounts_left,
-    )? {
-        response = response.add_message(before_swap_hook)
     }
 
-    reserves = reserves.add(amounts_left)?;
+    let reserves = RESERVES.load(deps.storage)?.add(amounts_left)?;
+    let mut protocol_fees = PROTOCOL_FEES.load(deps.storage)?;
+    let mut amounts_out = ZERO;
 
     let mut parameters = PARAMETERS.load(deps.storage)?;
     let bin_step = BIN_STEP.load(deps.storage)?;
-
     let mut active_id = parameters.get_active_id();
 
     parameters.update_references(env.block.time.seconds())?;
@@ -229,10 +193,11 @@ pub fn swap(
 
         if !bin_reserves.is_empty(!swap_for_y) {
             parameters.update_volatility_accumulator(active_id)?;
+
             let (mut amounts_in_with_fees, amounts_out_of_bin, total_fees) = bin_reserves
                 .get_amounts(parameters, bin_step, swap_for_y, active_id, amounts_left)?;
 
-            if amounts_in_with_fees > [0u8; 32] {
+            if amounts_in_with_fees != ZERO {
                 amounts_left = amounts_left.sub(amounts_in_with_fees)?;
                 amounts_out = amounts_out.add(amounts_out_of_bin)?;
 
@@ -240,7 +205,7 @@ pub fn swap(
                     parameters.get_protocol_share().into(),
                 )?;
 
-                if p_fees > [0u8; 32] {
+                if p_fees != ZERO {
                     protocol_fees = protocol_fees.add(p_fees)?;
                     amounts_in_with_fees = amounts_in_with_fees.sub(p_fees)?;
                 }
@@ -254,38 +219,36 @@ pub fn swap(
                 )?;
 
                 events.push(Event::swap(
-                    info.sender.as_str(),
-                    to.as_str(),
+                    &info.sender,
+                    &to,
                     active_id,
                     amounts_in_with_fees,
                     amounts_out_of_bin,
                     parameters.get_volatility_accumulator(),
                     total_fees,
-                    protocol_fees,
+                    p_fees,
                 ));
             }
         }
 
-        if amounts_left == [0; 32] {
+        if amounts_left == ZERO {
             break;
-        } else {
-            let next_id = _get_next_non_empty_bin(deps.as_ref(), swap_for_y, active_id);
-
-            if next_id == 0 || next_id == (U24::MAX) {
-                return Err(Error::OutOfLiquidity);
-            }
-            active_id = next_id;
         }
+
+        let next_id = next_non_empty_bin(deps.storage, swap_for_y, active_id);
+        if next_id == 0 || next_id == U24::MAX {
+            return Err(Error::OutOfLiquidity);
+        }
+        active_id = next_id;
     }
 
-    if amounts_out == [0; 32] {
+    if amounts_out == ZERO {
         return Err(Error::InsufficientAmountOut);
     }
 
     RESERVES.save(deps.storage, &reserves.sub(amounts_out)?)?;
     PROTOCOL_FEES.save(deps.storage, &protocol_fees)?;
 
-    // TODO: this part is untested
     let mut parameters = ORACLE.update_oracle(
         deps.storage,
         env.block.time.seconds(),
@@ -294,143 +257,20 @@ pub fn swap(
     )?;
     PARAMETERS.save(deps.storage, parameters.set_active_id(active_id)?)?;
 
-    // SAFETY: We checked earlier that amounts_out > 0, so one of
-    // these bin transfer functions will always return Some.
-    let transfer_msg = if swap_for_y {
-        bin_transfer_y(amounts_out, token_y.clone(), to.clone())
-    } else {
-        bin_transfer_x(amounts_out, token_x.clone(), to.clone())
-    }
-    .expect("there must be a transfer message");
-
-    let data = lb_pair::SwapResponse { amounts_out };
-
-    response = response
-        // .set_data(to_binary(&data)?)
-        // TODO: see if this works instead; skip the serialization
-        .set_data(Binary::from(amounts_out))
-        .add_message(transfer_msg)
-        .add_events(events);
-
-    if let Some(after_swap_hook) =
-        hooks::after_swap(hooks_parameters, &info.sender, &to, swap_for_y, amounts_out)?
-    {
-        response = response.add_message(after_swap_hook);
-    }
-
-    Ok(response)
-}
-
-/// Flash loan tokens from the pool to a receiver contract and execute a callback function.
-/// The receiver contract is expected to return the tokens plus a fee to this contract.
-/// The fee is calculated as a percentage of the amount borrowed, and is the same for both tokens.
-///
-/// # Arguments
-///
-/// * `receiver` - The contract that will receive the tokens and execute the callback function
-/// * `amounts` - The encoded amounts of token X and token Y to flash loan
-/// * `data` - Any data that will be passed to the callback function
-pub fn flash_loan(
-    deps: DepsMut,
-    _env: Env,
-    info: MessageInfo,
-    receiver: ContractInfo,
-    amounts: Bytes32,
-    data: Option<Binary>,
-) -> Result<Response> {
-    if amounts == [0u8; 32] {
-        return Err(Error::ZeroBorrowAmount);
-    }
-
-    let hooks_parameters = HOOKS_PARAMETERS.load(deps.storage)?;
-
-    let reserves_before = RESERVES.load(deps.storage)?;
-    let total_fees = _get_flash_loan_fees(deps.as_ref(), amounts)?;
-
-    // TODO: Hooks
-    //     Hooks.beforeFlashLoan(hooksParameters, msg.sender, address(receiver), amounts);
-
-    // TODO: This should return a WasmMsg that can be added as a "fire-and-forget" submessage.
-    // let hook_before =
-    // hooks::before_flash_loan(hooks_parameters, info.sender, receiver.address, amounts);
-
-    // TODO: transfer the requested token amounts to the receiver
-    //     amounts.transfer(_tokenX(), _tokenY(), address(receiver));
-
-    // TODO: how to handle the native token case?
-    let token_x = TOKEN_X.load(deps.storage)?.into_contract_info().unwrap();
-    let token_y = TOKEN_Y.load(deps.storage)?.into_contract_info().unwrap();
-
-    let msg = lb_flash_loan_callback::ExecuteMsg::LbFlashLoanCallback {
-        address: info.sender.to_string(),
-        token_x,
-        token_y,
-        amounts,
-        total_fees,
-        data,
-    };
-
-    // TODO: what does setting Empty do exactly?
-    let msg = SubMsg::<Empty>::reply_on_success(
-        WasmMsg::Execute {
-            contract_addr: receiver.address.to_string(),
-            code_hash: receiver.code_hash,
-            msg: to_binary(&msg)?,
-            funds: vec![],
-        },
-        FLASH_LOAN_REPLY_ID,
-    );
-
-    EPHEMERAL_FLASH_LOAN.save(
-        deps.storage,
-        &EphemeralFlashLoan {
-            reserves_before,
-            total_fees,
-            sender: info.sender,
-            receiver: receiver.address,
-            amounts,
+    let after_hook = hooks::notify(
+        &HOOKS_PARAMETERS.load(deps.storage)?,
+        hooks::AFTER_SWAP,
+        || lb_hooks::ExecuteMsg::AfterSwap {
+            sender: info.sender.to_string(),
+            to: to.to_string(),
+            swap_for_y,
+            amounts_out,
         },
     )?;
 
-    let response = Response::new().add_submessage(msg);
+    let response = Response::new().set_data(amounts_out).add_events(events);
 
-    Ok(response)
-
-    // TODO: Handle the rest of this function in the Reply.
-}
-
-/// Returns the encoded fees amounts for a flash loan
-///
-/// # Arguments
-///
-/// * `amounts` - The amounts of the flash loan
-pub fn _get_flash_loan_fees(deps: Deps, amounts: Bytes32) -> Result<Bytes32> {
-    let fee = FACTORY
-        .load(deps.storage)?
-        .get_flash_loan_fee(deps.querier)?;
-    let (x, y) = amounts.decode();
-
-    // TODO: Double check this math.
-    // I think we can avoid some of the checks because PRECISION is constant.
-    let precision_sub_one = Uint256::from(PRECISION - 1);
-    let x: Uint128 = Uint128::new(x)
-        .full_mul(fee)
-        .add(precision_sub_one)
-        .div(Uint256::from(PRECISION))
-        .try_into()?;
-    let y: Uint128 = Uint128::new(y)
-        .full_mul(fee)
-        .add(precision_sub_one)
-        .div(Uint256::from(PRECISION))
-        .try_into()?;
-
-    //     unchecked {
-    //         uint256 precisionSubOne = Constants.PRECISION - 1;
-    //         x = ((uint256(x) * fee + precisionSubOne) / Constants.PRECISION).safe128();
-    //         y = ((uint256(y) * fee + precisionSubOne) / Constants.PRECISION).safe128();
-    //     }
-
-    Ok(PackedUint128Math::encode(x.u128(), y.u128()))
+    Ok(pay_out(deps.storage, &env, response, amounts_out, &to)?.add_messages(after_hook))
 }
 
 /// Mint liquidity tokens by depositing tokens into the pool.
@@ -453,10 +293,10 @@ pub fn _get_flash_loan_fees(deps: Deps, amounts: Bytes32) -> Result<Bytes32> {
 /// # Returns
 ///
 /// * `amounts_received` - The amounts of token X and token Y received by the pool
-/// * `amounts_left` - The amounts of token X and token Y that were not added to the pool and were sent to to
+/// * `amounts_left` - The amounts of token X and token Y that were not added to the pool and were sent to `refund_to`
 /// * `liquidity_minted` - The amounts of LB tokens minted for each bin
-pub fn mint(
-    mut deps: DepsMut,
+fn mint(
+    deps: DepsMut,
     env: Env,
     info: MessageInfo,
     to: String,
@@ -467,177 +307,76 @@ pub fn mint(
         return Err(Error::EmptyMarketConfigs);
     }
 
-    let to = deps.api.addr_validate(&to)?;
-    let refund_to = deps.api.addr_validate(&refund_to)?;
+    let to = validate_recipient(deps.as_ref(), &env, &to)?;
+    let refund_to = validate_recipient(deps.as_ref(), &env, &refund_to)?;
 
-    let reserves = RESERVES.load(deps.storage)?;
+    let amounts_received = received(deps.as_ref(), &env)?;
 
-    let token_x = TOKEN_X.load(deps.storage)?;
-    let token_y = TOKEN_Y.load(deps.storage)?;
-    let viewing_key = VIEWING_KEY.load(deps.storage)?;
-
-    let token_x_balance = token_x.query_balance(
-        deps.as_ref(),
-        env.contract.address.to_string(),
-        viewing_key.to_string(),
-    )?;
-    let token_y_balance = token_y.query_balance(
-        deps.as_ref(),
-        env.contract.address.to_string(),
-        viewing_key.to_string(),
-    )?;
-
-    let amounts_received = reserves.received(token_x_balance.u128(), token_y_balance.u128());
-
-    let mut messages: Vec<CosmosMsg> = Vec::new();
-    let mut events: Vec<Event> = Vec::new();
-
-    // NOTE: Liquidity is a 128.128-binary fixed-point number. It is a function of price.
-    let mut arrays = MintArrays {
-        ids: vec![0u32; liquidity_configs.len()],
-        amounts: vec![[0u8; 32]; liquidity_configs.len()],
-        liquidity_minted: vec![U256::ZERO; liquidity_configs.len()],
-    };
-
-    let amounts_left = mint_bins(
-        &mut deps,
-        &env,
-        &info,
-        &mut messages,
-        &mut events,
-        liquidity_configs,
-        amounts_received,
-        to.clone(),
-        &mut arrays,
-    )?;
-
-    RESERVES.save(
-        deps.storage,
-        &reserves.add(amounts_received.sub(amounts_left)?)?,
-    )?;
-
-    let liquidity_minted = arrays
-        .liquidity_minted
-        .into_iter()
-        .map(|el| el.u256_to_uint256())
-        .collect();
-
-    events.extend(vec![
-        // TODO: Decide what to use for the 'from' address.
-        // NOTE: 2nd argument is the 'from' address. In EVM they use address(0).
-        // Since tokens are being minted, they aren't really coming 'from' anywhere.
-        Event::transfer_batch(
-            &info.sender,
-            &Addr::unchecked("0"),
-            &to,
-            &arrays.ids,
-            &liquidity_minted,
-        ),
-        Event::deposited_to_bins(&info.sender, &to, &arrays.ids, &arrays.amounts),
-    ]);
-
-    // TODO: the check for amounts > 0 happens internally as well, which is annoying
-    let refund_messages = if amounts_left > [0u8; 32] {
-        bin_transfer(amounts_left, token_x, token_y, refund_to)
-    } else {
-        vec![]
-    };
-
-    let data = lb_pair::MintResponse {
-        amounts_received,
-        amounts_left,
-        liquidity_minted,
-    };
-
-    let response = Response::new()
-        .set_data(to_binary(&data)?)
-        .add_events(events)
-        .add_messages(messages)
-        .add_messages(refund_messages);
-
-    Ok(response)
-}
-
-/// Helper function to mint liquidity in each bin in the liquidity configurations.
-///
-/// # Arguments
-///
-/// * `liquidity_configs` - The liquidity configurations.
-/// * `amounts_received` - The amounts received.
-/// * `to` - The address to mint the liquidity to.
-/// * `arrays` - The arrays to store the results.
-///
-/// # Returns
-///
-/// * `amounts_left` - The amounts left.
-fn mint_bins(
-    deps: &mut DepsMut,
-    env: &Env,
-    info: &MessageInfo,
-    messages: &mut Vec<CosmosMsg>,
-    events: &mut Vec<Event>,
-    liquidity_configs: Vec<LiquidityConfigurations>,
-    amounts_received: Bytes32,
-    to: Addr,
-    arrays: &mut MintArrays,
-) -> Result<Bytes32> {
     let bin_step = BIN_STEP.load(deps.storage)?;
-
     let parameters = PARAMETERS.load(deps.storage)?;
-    let active_id = parameters.get_active_id();
 
     let mut amounts_left = amounts_received;
+    let mut events: Vec<Event> = Vec::new();
+    let mut ids = Vec::with_capacity(liquidity_configs.len());
+    let mut amounts = Vec::with_capacity(liquidity_configs.len());
+    let mut liquidity_minted = Vec::with_capacity(liquidity_configs.len());
 
-    // let mut mint_tokens: Vec<TokenAmount> = Vec::new();
-
-    for (i, liquidity_config) in liquidity_configs.iter().enumerate() {
+    for liquidity_config in &liquidity_configs {
         let (max_amounts_in_to_bin, id) = liquidity_config.get_amounts_and_id(amounts_received)?;
+
         let (shares, amounts_in, amounts_in_to_bin) = update_bin(
-            deps,
-            env,
-            info,
-            events,
+            deps.storage,
+            &env,
+            &info,
+            &mut events,
             bin_step,
-            active_id,
             id,
             max_amounts_in_to_bin,
             parameters,
         )?;
+        let shares = shares.u256_to_uint256();
 
         amounts_left = amounts_left.sub(amounts_in)?;
+        lb_token::mint(deps.storage, &to, id, shares)?;
 
-        arrays.ids[i] = id;
-        arrays.amounts[i] = amounts_in_to_bin;
-        arrays.liquidity_minted[i] = shares;
-
-        // TODO: use the internal mint instead
-        _mint(deps, to.clone(), id, shares.u256_to_uint256())?;
-
-        // mint_tokens.push(TokenAmount {
-        //     token_id: id.to_string(),
-        //     balances: vec![TokenIdBalance {
-        //         address: to.clone(),
-        //         amount: shares.u256_to_uint256(),
-        //     }],
-        // });
+        ids.push(id);
+        amounts.push(amounts_in_to_bin);
+        liquidity_minted.push(shares);
     }
 
-    // let lb_token = LB_TOKEN.load(deps.storage)?;
-    //
-    // let mint_tokens_msg = wasm_execute(
-    //     lb_token.address,
-    //     lb_token.code_hash,
-    //     &lb_token::ExecuteMsg::MintTokens {
-    //         mint_tokens,
-    //         memo: None,
-    //         padding: None,
-    //     },
-    //     vec![],
-    // )?;
+    let amounts_added = amounts_received.sub(amounts_left)?;
+    let reserves = RESERVES.load(deps.storage)?.add(amounts_added)?;
+    RESERVES.save(deps.storage, &reserves)?;
 
-    // messages.push(mint_tokens_msg.into());
+    events.push(Event::transfer_batch(
+        &info.sender,
+        None,
+        Some(&to),
+        &ids,
+        &liquidity_minted,
+    ));
+    events.push(Event::deposited_to_bins(&info.sender, &to, &ids, &amounts));
 
-    Ok(amounts_left)
+    let after_hook = hooks::notify(
+        &HOOKS_PARAMETERS.load(deps.storage)?,
+        hooks::AFTER_MINT,
+        || lb_hooks::ExecuteMsg::AfterMint {
+            sender: info.sender.to_string(),
+            to: to.to_string(),
+            liquidity_configs: liquidity_configs.into_iter().map(|c| c.0).collect(),
+            amounts_in: amounts_added,
+        },
+    )?;
+
+    let response = Response::new()
+        .set_data(to_binary(&MintResponse {
+            amounts_received,
+            amounts_left,
+            liquidity_minted,
+        })?)
+        .add_events(events);
+
+    Ok(pay_out(deps.storage, &env, response, amounts_left, &refund_to)?.add_messages(after_hook))
 }
 
 /// Helper function to update a bin during minting.
@@ -645,7 +384,6 @@ fn mint_bins(
 /// # Arguments
 ///
 /// * `bin_step` - The bin step of the pair
-/// * `active_id` - The id of the active bin
 /// * `id` - The id of the bin
 /// * `max_amounts_in_to_bin` - The maximum amounts in to the bin
 /// * `parameters` - The parameters of the pair
@@ -654,50 +392,45 @@ fn mint_bins(
 ///
 /// * `shares` - The amount of shares minted
 /// * `amounts_in` - The amounts in
-/// * `amounts_in_to_bin` - The amounts in to the bin
+/// * `amounts_in_to_bin` - The amounts in to the bin, which is less if the protocol gets a part of the composition fee
 fn update_bin(
-    deps: &mut DepsMut,
+    storage: &mut dyn Storage,
     env: &Env,
     info: &MessageInfo,
     events: &mut Vec<Event>,
     bin_step: u16,
-    active_id: u32,
     id: u32,
-    amounts_in: Bytes32,
+    max_amounts_in_to_bin: Bytes32,
     mut parameters: PairParameters,
 ) -> Result<(U256, Bytes32, Bytes32)> {
-    let bin_reserves = BINS.get(deps.storage, &id).unwrap_or_default();
+    let active_id = parameters.get_active_id();
+    let bin_reserves = BINS.get(storage, &id).unwrap_or_default();
 
     let price = PriceHelper::get_price_from_id(id, bin_step)?;
-    // let supply = _get_total_supply(deps.as_ref(), id)?;
-
-    // TODO: switch to internal impl
-    let supply = total_supply(deps.as_ref(), id).uint256_to_u256();
+    let supply = lb_token::total_supply(storage, id).uint256_to_u256();
 
     let (mut shares, amounts_in) =
-        bin_reserves.get_shares_and_effective_amounts_in(amounts_in, price, supply)?;
-    let amounts_in_to_bin = amounts_in;
+        bin_reserves.get_shares_and_effective_amounts_in(max_amounts_in_to_bin, price, supply)?;
+    let mut amounts_in_to_bin = amounts_in;
 
     if id == active_id {
-        parameters.update_volatility_parameters(id, env.block.time.seconds())?;
+        let now = env.block.time.seconds();
+        parameters.update_volatility_parameters(id, now)?;
 
-        // Helps calculate fee if there's an implict swap.
+        // There is a fee if the deposit has another composition than the bin, since that is an
+        // implicit swap.
         let fees =
             bin_reserves.get_composition_fees(parameters, bin_step, amounts_in, supply, shares)?;
 
-        if fees != [0u8; 32] {
+        if fees != ZERO {
             let user_liquidity = amounts_in.sub(fees)?.get_liquidity(price)?;
             let protocol_c_fees =
                 fees.scalar_mul_div_basis_point_round_down(parameters.get_protocol_share().into())?;
 
-            if protocol_c_fees != [0u8; 32] {
-                let _amounts_in_to_bin = amounts_in_to_bin.sub(protocol_c_fees);
-                PROTOCOL_FEES.update(deps.storage, |mut p_fees| -> StdResult<_> {
-                    p_fees = p_fees
-                        .add(protocol_c_fees)
-                        .map_err(|e| StdError::generic_err(e.to_string()))?;
-                    Ok(p_fees)
-                })?;
+            if protocol_c_fees != ZERO {
+                amounts_in_to_bin = amounts_in_to_bin.sub(protocol_c_fees)?;
+                let protocol_fees = PROTOCOL_FEES.load(storage)?.add(protocol_c_fees)?;
+                PROTOCOL_FEES.save(storage, &protocol_fees)?;
             }
 
             let bin_liquidity = bin_reserves
@@ -705,9 +438,8 @@ fn update_bin(
                 .get_liquidity(price)?;
             shares = user_liquidity.mul_div_round_down(supply, bin_liquidity)?;
 
-            parameters =
-                ORACLE.update_oracle(deps.storage, env.block.time.seconds(), parameters, id)?;
-            PARAMETERS.save(deps.storage, &parameters)?;
+            parameters = ORACLE.update_oracle(storage, now, parameters, id)?;
+            PARAMETERS.save(storage, &parameters)?;
 
             events.push(Event::composition_fees(
                 &info.sender,
@@ -720,28 +452,22 @@ fn update_bin(
         amounts_in.verify_amounts(active_id, id)?;
     }
 
-    if shares == 0 || amounts_in_to_bin == [0u8; 32] {
-        return Err(Error::ZeroAmount { id });
+    if shares == 0 || amounts_in_to_bin == ZERO {
+        return Err(Error::ZeroShares { id });
     }
 
     if supply == 0 {
-        TREE.add(deps.storage, id)?;
-        // BIN_TREE.update(deps.storage, |mut tree| -> StdResult<_> {
-        //     tree.add(id);
-        //     Ok(tree)
-        // })?;
+        TREE.add(storage, id)?;
     }
 
-    BINS.insert(deps.storage, &id, &bin_reserves.add(amounts_in_to_bin)?)?;
+    BINS.insert(storage, &id, &bin_reserves.add(amounts_in_to_bin)?)?;
 
     Ok((shares, amounts_in, amounts_in_to_bin))
 }
 
-// TODO: review this function!
-
 /// Burn Liquidity Book (LB) tokens and withdraw tokens from the pool.
 ///
-/// This function will burn the tokens directly from the caller.
+/// The caller must be `from`, or somebody that `from` has approved.
 ///
 /// # Arguments
 ///
@@ -753,131 +479,131 @@ fn update_bin(
 /// # Returns
 ///
 /// * `amounts` - The amounts of token X and token Y received by the user
-pub fn burn(
-    deps: &mut DepsMut,
-    _env: Env,
+fn burn(
+    deps: DepsMut,
+    env: Env,
     info: MessageInfo,
     from: String,
     to: String,
     ids: Vec<u32>,
     amounts_to_burn: Vec<Uint256>,
 ) -> Result<Response> {
+    let from = deps.api.addr_validate(&from)?;
+    lb_token::check_approval(deps.storage, &from, &info.sender)?;
+
+    let to = validate_recipient(deps.as_ref(), &env, &to)?;
+
     if ids.is_empty() || ids.len() != amounts_to_burn.len() {
         return Err(Error::InvalidInput);
     }
 
-    // bytes32 hooksParameters = _hooksParameters;
-    //
-    // Hooks.beforeBurn(hooksParameters, msg.sender, from, to, ids, amountsToBurn);
+    let mut amounts = Vec::with_capacity(ids.len());
+    let mut amounts_out = ZERO;
 
-    let from = deps.api.addr_validate(&from)?;
-    let to = deps.api.addr_validate(&to)?;
-
-    let token_x = TOKEN_X.load(deps.storage)?;
-    let token_y = TOKEN_Y.load(deps.storage)?;
-
-    // let mut burn_tokens: Vec<TokenAmount> = Vec::new();
-
-    let mut amounts = vec![[0u8; 32]; ids.len()];
-
-    let mut amounts_out = [0u8; 32];
-
-    for i in 0..ids.len() {
-        let id = ids[i];
-        let amount_to_burn = amounts_to_burn[i];
-
+    for (id, amount_to_burn) in ids.iter().copied().zip(amounts_to_burn.iter().copied()) {
         if amount_to_burn.is_zero() {
-            return Err(Error::ZeroShares { id });
+            return Err(Error::ZeroAmount { id });
         }
 
         let bin_reserves = BINS.get(deps.storage, &id).unwrap_or_default();
-        // let supply = _get_total_supply(deps.as_ref(), id)?;
+        let supply = lb_token::total_supply(deps.storage, id);
 
-        // TODO: switch to internal impl
-        let supply = total_supply(deps.as_ref(), id).uint256_to_u256();
+        lb_token::burn(deps.storage, &from, id, amount_to_burn)?;
 
-        // TODO: interesting... burn internally instead of sending message to other contract
-        _burn(deps, from.clone(), id, amount_to_burn)?;
+        let amounts_out_from_bin = bin_reserves
+            .get_amount_out_of_bin(amount_to_burn.uint256_to_u256(), supply.uint256_to_u256())?;
 
-        // burn_tokens.push(TokenAmount {
-        //     token_id: id.to_string(),
-        //     balances: vec![TokenIdBalance {
-        //         address: from.clone(),
-        //         amount: amount_to_burn,
-        //     }],
-        // });
-
-        let amounts_out_from_bin =
-            bin_reserves.get_amount_out_of_bin(amount_to_burn.uint256_to_u256(), supply)?;
-
-        if amounts_out_from_bin == [0u8; 32] {
+        if amounts_out_from_bin == ZERO {
             return Err(Error::ZeroAmountsOut {
                 id,
                 amount_to_burn,
-                total_supply: supply.u256_to_uint256(),
+                total_supply: supply,
             });
         }
 
-        let bin_reserves = bin_reserves.sub(amounts_out_from_bin)?;
-
-        if supply == amount_to_burn.uint256_to_u256() {
+        if supply == amount_to_burn {
             TREE.remove(deps.storage, id)?;
-            // TODO: try replacing BIN_TREE with only TREE
-            // BIN_TREE.update(deps.storage, |mut tree| -> StdResult<_> {
-            //     tree.remove(id);
-            //     Ok(tree)
-            // })?;
         }
 
-        BINS.insert(deps.storage, &id, &bin_reserves)?;
-        amounts[i] = amounts_out_from_bin;
+        BINS.insert(deps.storage, &id, &bin_reserves.sub(amounts_out_from_bin)?)?;
+        amounts.push(amounts_out_from_bin);
         amounts_out = amounts_out.add(amounts_out_from_bin)?;
     }
 
-    // let lb_token = LB_TOKEN.load(deps.storage)?;
-    //
-    // let burn_tokens_msg = wasm_execute(
-    //     lb_token.address,
-    //     lb_token.code_hash,
-    //     &lb_token::ExecuteMsg::BurnTokens {
-    //         burn_tokens,
-    //         memo: None,
-    //         padding: None,
-    //     },
-    //     vec![],
-    // )?;
+    let reserves = RESERVES.load(deps.storage)?.sub(amounts_out)?;
+    RESERVES.save(deps.storage, &reserves)?;
 
-    RESERVES.update(deps.storage, |reserves| -> StdResult<Bytes32> {
-        reserves
-            .sub(amounts_out)
-            .map_err(|e| StdError::generic_err(e.to_string()))
-    })?;
-
-    let events = vec![
-        Event::transfer_batch(
-            &info.sender,
-            &from,
-            // FIXME: this can't be empty
-            &Addr::unchecked("0"), // TODO: what address to represent address(0) from solidity?
-            &ids,
-            &amounts_to_burn,
-        ),
+    let events = [
+        Event::transfer_batch(&info.sender, Some(&from), None, &ids, &amounts_to_burn),
         Event::withdrawn_from_bins(&info.sender, &to, &ids, &amounts),
     ];
 
-    let transfer_messages = bin_transfer(amounts_out, token_x, token_y, to);
+    let after_hook = hooks::notify(
+        &HOOKS_PARAMETERS.load(deps.storage)?,
+        hooks::AFTER_BURN,
+        || lb_hooks::ExecuteMsg::AfterBurn {
+            sender: info.sender.to_string(),
+            from: from.to_string(),
+            to: to.to_string(),
+            ids,
+            amounts_to_burn,
+        },
+    )?;
 
-    let response_data = to_binary(&BurnResponse { amounts })?;
+    let response = Response::new()
+        .set_data(to_binary(&BurnResponse { amounts })?)
+        .add_events(events);
 
-    Ok(Response::default()
-        .set_data(response_data)
-        // .add_message(burn_tokens_msg)
-        .add_messages(transfer_messages)
-        .add_events(events))
+    Ok(pay_out(deps.storage, &env, response, amounts_out, &to)?.add_messages(after_hook))
+}
+
+/// Transfers liquidity to somebody else.
+///
+/// The caller must be `from`, or somebody that `from` has approved.
+fn batch_transfer_from(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    from: String,
+    to: String,
+    ids: Vec<u32>,
+    amounts: Vec<Uint256>,
+) -> Result<Response> {
+    let from = deps.api.addr_validate(&from)?;
+    lb_token::check_approval(deps.storage, &from, &info.sender)?;
+
+    let to = deps.api.addr_validate(&to)?;
+    if to == env.contract.address {
+        return Err(lb_token::Error::AddressThis.into());
+    }
+
+    lb_token::batch_transfer(deps.storage, &from, &to, &ids, &amounts)?;
+
+    let event = Event::transfer_batch(&info.sender, Some(&from), Some(&to), &ids, &amounts);
+
+    let after_hook = hooks::notify(
+        &HOOKS_PARAMETERS.load(deps.storage)?,
+        hooks::AFTER_TRANSFER,
+        || lb_hooks::ExecuteMsg::AfterBatchTransferFrom {
+            sender: info.sender.to_string(),
+            from: from.to_string(),
+            to: to.to_string(),
+            ids,
+            amounts,
+        },
+    )?;
+
+    Ok(Response::new().add_event(event).add_messages(after_hook))
 }
 
 /// Collect the protocol fees from the pool.
-pub fn collect_protocol_fees(deps: DepsMut, _env: Env, info: MessageInfo) -> Result<Response> {
+///
+/// Can only be called by the fee recipient, which the factory knows.
+///
+/// # Returns
+///
+/// * `collected_protocol_fees` - The amounts of token X and token Y, as 32 bytes
+pub fn collect_protocol_fees(deps: DepsMut, env: &Env, info: MessageInfo) -> Result<Response> {
     let recipient = FACTORY
         .load(deps.storage)?
         .get_fee_recipient(deps.querier)?;
@@ -886,40 +612,34 @@ pub fn collect_protocol_fees(deps: DepsMut, _env: Env, info: MessageInfo) -> Res
         return Err(Error::OnlyProtocolFeeRecipient);
     }
 
-    let reserves = RESERVES.load(deps.storage)?;
     let protocol_fees = PROTOCOL_FEES.load(deps.storage)?;
 
-    let token_x = TOKEN_X.load(deps.storage)?;
-    let token_y = TOKEN_Y.load(deps.storage)?;
-
+    // Always leave 1 unit of each token behind, as joe-v2 does.
     let (x, y) = protocol_fees.decode();
-    let ones = Bytes32::encode(if x > 0 { 1 } else { 0 }, if y > 0 { 1 } else { 0 });
-
-    //The purpose of subtracting ones from the protocolFees is to leave a small amount (1 unit of each token) in the protocol fees.
-    //This is done to avoid completely draining the fees and possibly causing any issues with calculations that depend on non-zero values
+    let ones = Bytes32::encode(x.min(1), y.min(1));
     let collected_protocol_fees = protocol_fees.sub(ones)?;
 
-    if collected_protocol_fees != [0u8; 32] {
-        // This is setting the protocol fees to the smallest possible values
-        PROTOCOL_FEES.save(deps.storage, &ones)?;
-        RESERVES.save(deps.storage, &reserves.sub(collected_protocol_fees)?)?;
-
-        let event = Event::collected_protocol_fees(&info.sender, &collected_protocol_fees);
-
-        let transfer_messages = bin_transfer(
-            collected_protocol_fees,
-            token_x.clone(),
-            token_y.clone(),
-            info.sender.clone(),
-        );
-
-        Ok(Response::new()
-            .set_data(collected_protocol_fees)
-            .add_event(event)
-            .add_messages(transfer_messages))
-    } else {
-        Ok(Response::new().set_data(collected_protocol_fees)) // returning [0u8;32]
+    let response = Response::new().set_data(collected_protocol_fees);
+    if collected_protocol_fees == ZERO {
+        return Ok(response);
     }
+
+    let reserves = RESERVES.load(deps.storage)?.sub(collected_protocol_fees)?;
+    RESERVES.save(deps.storage, &reserves)?;
+    PROTOCOL_FEES.save(deps.storage, &ones)?;
+
+    let response = response.add_event(Event::collected_protocol_fees(
+        &info.sender,
+        &collected_protocol_fees,
+    ));
+
+    pay_out(
+        deps.storage,
+        env,
+        response,
+        collected_protocol_fees,
+        &info.sender,
+    )
 }
 
 /// Increase the length of the oracle used by the pool.
@@ -929,7 +649,7 @@ pub fn collect_protocol_fees(deps: DepsMut, _env: Env, info: MessageInfo) -> Res
 /// * `new_length` - The new length of the oracle
 pub fn increase_oracle_length(
     deps: DepsMut,
-    _env: Env,
+    env: Env,
     info: MessageInfo,
     new_length: u16,
 ) -> Result<Response> {
@@ -941,6 +661,11 @@ pub fn increase_oracle_length(
     if oracle_id == 0 {
         oracle_id = 1;
         PARAMETERS.save(deps.storage, parameters.set_oracle_id(oracle_id))?;
+
+        // The history starts now. An empty sample would be one from the year 1970, and the oracle
+        // would answer for all the time since then, with the price of today.
+        let first_sample = OracleSample::encode(0, 0, 0, 0, 0, env.block.time.seconds());
+        ORACLE.set_sample(deps.storage, oracle_id, first_sample)?;
     }
 
     ORACLE.increase_length(deps.storage, oracle_id, new_length)?;
@@ -965,7 +690,6 @@ pub fn increase_oracle_length(
 /// * `max_volatility_accumulator` - The max volatility accumulator of the static fee
 pub fn set_static_fee_parameters(
     deps: DepsMut,
-    _env: Env,
     info: MessageInfo,
     base_factor: u16,
     filter_period: u16,
@@ -975,22 +699,9 @@ pub fn set_static_fee_parameters(
     protocol_share: u16,
     max_volatility_accumulator: u32,
 ) -> Result<Response> {
-    let factory = FACTORY.load(deps.storage)?;
-    only_factory(&info.sender, &factory.address)?;
-
-    if base_factor == 0
-        && filter_period == 0
-        && decay_period == 0
-        && reduction_factor == 0
-        && variable_fee_control == 0
-        && protocol_share == 0
-        && max_volatility_accumulator == 0
-    {
-        return Err(Error::InvalidStaticFeeParameters);
-    }
+    only_factory(deps.as_ref(), &info.sender)?;
 
     let mut parameters = PARAMETERS.load(deps.storage)?;
-
     parameters.set_static_fee_parameters(
         base_factor,
         filter_period,
@@ -1000,17 +711,7 @@ pub fn set_static_fee_parameters(
         protocol_share,
         max_volatility_accumulator,
     )?;
-
-    {
-        let mut parameters_ = parameters;
-        let bin_step = BIN_STEP.load(deps.storage)?;
-        let max_parameters = parameters_.set_volatility_accumulator(max_volatility_accumulator)?;
-        let total_fee =
-            max_parameters.get_base_fee(bin_step) + max_parameters.get_variable_fee(bin_step);
-        if total_fee > MAX_TOTAL_FEE {
-            return Err(Error::MaxTotalFeeExceeded {});
-        }
-    }
+    validate_fee_parameters(&parameters, BIN_STEP.load(deps.storage)?)?;
 
     PARAMETERS.save(deps.storage, &parameters)?;
 
@@ -1031,33 +732,80 @@ pub fn set_static_fee_parameters(
 /// Forces the decay of the volatility reference variables.
 ///
 /// Can only be called by the factory.
-pub fn force_decay(deps: DepsMut, _env: Env, info: MessageInfo) -> Result<Response> {
-    only_factory(&info.sender, &FACTORY.load(deps.storage)?.address)?;
+pub fn force_decay(deps: DepsMut, info: MessageInfo) -> Result<Response> {
+    only_factory(deps.as_ref(), &info.sender)?;
 
-    let mut paramaters = PARAMETERS.load(deps.storage)?;
-
-    PARAMETERS.save(
-        deps.storage,
-        paramaters
-            .update_id_reference()
-            .update_volatility_reference()?,
-    )?;
+    let mut parameters = PARAMETERS.load(deps.storage)?;
+    parameters
+        .update_id_reference()
+        .update_volatility_reference()?;
+    PARAMETERS.save(deps.storage, &parameters)?;
 
     let event = Event::forced_decay(
         &info.sender,
-        paramaters.get_id_reference(),
-        paramaters.get_volatility_reference(),
+        parameters.get_id_reference(),
+        parameters.get_volatility_reference(),
     );
 
     Ok(Response::new().add_event(event))
 }
 
-/**
- * @notice Sets the hooks parameter of the pool
- * @dev Can only be called by the factory
- * @param hooksParameters The hooks parameter
- * @param onHooksSetData The data to be passed to the onHooksSet function of the hooks contract
- */
+/// Replaces the code hashes of the tokens and of the factory, after somebody has replaced their code.
+/// With an old one, the chain refuses all messages and queries of the pair.
+///
+/// Can only be called by the factory.
+///
+/// # Arguments
+///
+/// * `token_x_code_hash` - The code hash of token X
+/// * `token_y_code_hash` - The code hash of token Y
+/// * `factory_code_hash` - The code hash of the factory
+pub fn update_code_hashes(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    token_x_code_hash: String,
+    token_y_code_hash: String,
+    factory_code_hash: String,
+) -> Result<Response> {
+    only_factory(deps.as_ref(), &info.sender)?;
+
+    let mut factory = FACTORY.load(deps.storage)?;
+    factory.0.code_hash = factory_code_hash;
+    FACTORY.save(deps.storage, &factory)?;
+
+    let mut response = Response::new();
+    for (token, viewing_key, code_hash) in [
+        (&TOKEN_X, &VIEWING_KEY_X, token_x_code_hash),
+        (&TOKEN_Y, &VIEWING_KEY_Y, token_y_code_hash),
+    ] {
+        let mut contract = token
+            .load(deps.storage)?
+            .into_contract_info()
+            .ok_or(Error::TokenNotSupported)?;
+        // The other token may be broken. That must not stop the repair of this one.
+        if contract.code_hash == code_hash {
+            continue;
+        }
+        contract.code_hash = code_hash;
+        response = response.add_event(Event::code_hash_updated(&contract));
+        token.save(deps.storage, &TokenType::from(contract))?;
+
+        // The chain refuses a wrong code hash, and then this fails.
+        query_balance(deps.as_ref(), &env, token, viewing_key)?;
+    }
+
+    Ok(response)
+}
+
+/// Sets the hooks parameters of the pool, or removes the hooks.
+///
+/// Can only be called by the factory.
+///
+/// # Arguments
+///
+/// * `hooks_parameters` - The hooks contract and the calls that it wants to receive
+/// * `on_hooks_set_data` - The data to be passed to the `OnHooksSet` message of the hooks contract
 pub fn set_hooks_parameters(
     deps: DepsMut,
     env: Env,
@@ -1065,101 +813,52 @@ pub fn set_hooks_parameters(
     hooks_parameters: Option<HooksParameters>,
     on_hooks_set_data: Option<Binary>,
 ) -> Result<Response> {
-    let factory = FACTORY.load(deps.storage)?;
-    only_factory(&info.sender, &factory.address)?;
+    only_factory(deps.as_ref(), &info.sender)?;
 
-    HOOKS_PARAMETERS.save(deps.storage, &hooks_parameters)?;
+    let mut response =
+        Response::new().add_event(Event::hooks_parameters_set(&info.sender, &hooks_parameters));
 
-    if let Some(ref hooks_parameters) = hooks_parameters {
-        let hooks = ContractInfo {
-            address: deps.api.addr_validate(&hooks_parameters.address)?,
-            code_hash: hooks_parameters.code_hash.clone(),
-        };
-
-        // This LB Pair contract must already be set in the hooks contract.
-        if ILbHooks(hooks).get_lb_pair(deps.querier)? != env.contract.address {
+    if let Some(hooks_parameters) = &hooks_parameters {
+        if !hooks_parameters.is_valid() {
             return Err(Error::InvalidHooks);
         }
+
+        let hooks = ILbHooks(ContractInfo {
+            address: deps.api.addr_validate(&hooks_parameters.address)?,
+            code_hash: hooks_parameters.code_hash.clone(),
+        });
+
+        // The hooks contract must be made for this pair.
+        if hooks.get_lb_pair(deps.querier)?.address != env.contract.address {
+            return Err(Error::InvalidHooks);
+        }
+
+        response =
+            response.add_message(hooks_parameters.call(&lb_hooks::ExecuteMsg::OnHooksSet {
+                hooks_parameters: hooks_parameters.clone(),
+                on_hooks_set_data,
+            })?);
     }
 
-    let event = Event::hooks_parameters_set(&info.sender, &hooks_parameters);
-
-    let mut response = Response::new().add_event(event);
-
-    if let Some(on_hooks_set_hook) = hooks::on_hooks_set(hooks_parameters, on_hooks_set_data)? {
-        response = response.add_message(on_hooks_set_hook)
-    }
+    HOOKS_PARAMETERS.save(deps.storage, &hooks_parameters)?;
 
     Ok(response)
 }
 
-// TODO:
-/// Overrides the batch transfer function to call the hooks before and after the transfer
-pub fn batch_transfer_from(
+/// Changes what users can do. See `ContractStatus`.
+///
+/// Can only be called by the owner of the factory.
+pub fn set_contract_status(
     deps: DepsMut,
-    env: Env,
     info: MessageInfo,
-    from: String,
-    to: String,
-    ids: Vec<u32>,
-    amounts: Vec<Uint256>,
+    contract_status: ContractStatus,
 ) -> Result<Response> {
-    let from = deps.api.addr_validate(&from)?;
-    let to = deps.api.addr_validate(&to)?;
+    only_factory_owner(deps.as_ref(), &info.sender)?;
 
-    let mut response = Response::<Empty>::new();
+    CONTRACT_STATUS.save(deps.storage, &contract_status)?;
 
-    let hooks_parameters = HOOKS_PARAMETERS.load(deps.storage)?;
-
-    if let Some(before_batch_transfer_from_hook) = hooks::before_transfer_from(
-        hooks_parameters.clone(),
-        &info.sender,
-        &from,
-        &to,
-        &ids,
-        &amounts,
-    )? {
-        response = response.add_message(before_batch_transfer_from_hook);
-    }
-
-    // TODO: interesting... this is supposed to call the internal LBToken batch_transfer_from
-    // instead of adding a message to an external token contract.
-    // super::lb_token::batch_transfer_from(deps, env, info, from.to_string(), to.to_string(), ids, amounts)?;
-
-    let lb_token = LB_TOKEN.load(deps.storage)?;
-    // TODO: will this allow a "BatchTransferFrom" type of message?
-    let msg = lb_token::ExecuteMsg::BatchTransfer {
-        actions: todo!(),
-        padding: None,
-    }
-    .to_cosmos_msg(lb_token.code_hash, lb_token.address.to_string(), None)?;
-
-    if let Some(after_batch_transfer_from_hook) = hooks::after_transfer_from(
-        hooks_parameters.clone(),
-        &info.sender,
-        &from,
-        &to,
-        &ids,
-        &amounts,
-    )? {
-        response = response.add_message(after_batch_transfer_from_hook);
-    }
-
-    Ok(response.add_message(msg))
-}
-
-// TODO: can we get rid of this?
-pub fn approx_div(a: Uint256, b: Uint256) -> Uint256 {
-    if b == Uint256::zero() {
-        panic!("Division by zero");
-    }
-    let div = a / b;
-    let rem = a % b;
-    if rem >= b / Uint256::from(2u128) {
-        // If so, we add one to the division result
-        div + Uint256::one()
-    } else {
-        // If not, we return the division result as it is
-        div
-    }
+    Ok(Response::new().add_event(
+        Event::new("contract_status_set")
+            .add_attribute_plaintext("contract_status", contract_status.to_string()),
+    ))
 }

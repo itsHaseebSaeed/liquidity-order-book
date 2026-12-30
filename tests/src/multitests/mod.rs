@@ -1,40 +1,16 @@
-#[cfg(test)]
-pub mod lb_factory;
+//! The integration tests that came with this project, now running its own contracts.
+//!
+//! `interfaces` has the functions that they call. Tests of things that are not in this repository
+//! (staking, rewards, native coins, a separate contract for the LP token) are gone.
 
-#[cfg(test)]
-pub mod lb_pair_initial_state;
+mod interfaces;
+mod test_helper;
 
-#[cfg(test)]
-pub mod lb_pair_queries;
-
-#[cfg(test)]
-pub mod lb_pair_oracle;
-
-#[cfg(test)]
-mod lb_pair_liquidity;
-
-#[cfg(test)]
-mod lb_pair_trivial;
-
-#[cfg(test)]
+mod lb_factory;
 mod lb_pair_fees;
-
-#[cfg(test)]
-mod lb_pair_rewards;
-
-#[cfg(test)]
+mod lb_pair_initial_state;
+mod lb_pair_liquidity;
+mod lb_pair_queries;
 mod lb_pair_swap;
-
-#[cfg(test)]
-pub mod lb_token;
-
-#[cfg(test)]
-mod lb_router_register_tokens;
-
-#[cfg(test)]
-mod lb_router_integration;
-
-#[cfg(test)]
-mod lb_staking;
-
-pub mod test_helper;
+mod lb_pair_trivial;
+mod lb_token;

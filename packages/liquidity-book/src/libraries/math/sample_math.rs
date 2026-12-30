@@ -201,13 +201,18 @@ impl OracleSample {
             return (c_id2, c_volatility2, c_bin_crossed2);
         }
 
-        let total_weight = weight1 + weight2;
+        let total_weight = u128::from(weight1) + u128::from(weight2);
 
-        let weighted_average_id = (c_id1 * weight1 + c_id2 * weight2) / total_weight;
-        let weighted_average_volatility =
-            (c_volatility1 * weight1 + c_volatility2 * weight2) / total_weight;
-        let weighted_average_bin_crossed =
-            (c_bin_crossed1 * weight1 + c_bin_crossed2 * weight2) / total_weight;
+        // Cumulative values take up most of 64 bits, so weighting them needs 128 bits. The average
+        // lies between the two values, which means that it always fits in 64 bits again.
+        let weighted_average = |c1: u64, c2: u64| -> u64 {
+            ((u128::from(c1) * u128::from(weight1) + u128::from(c2) * u128::from(weight2))
+                / total_weight) as u64
+        };
+
+        let weighted_average_id = weighted_average(c_id1, c_id2);
+        let weighted_average_volatility = weighted_average(c_volatility1, c_volatility2);
+        let weighted_average_bin_crossed = weighted_average(c_bin_crossed1, c_bin_crossed2);
 
         (
             weighted_average_id,

@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ContractStatusResponse",
+  "type": "object",
+  "required": [
+    "contract_status"
+  ],
+  "properties": {
+    "contract_status": {
+      "$ref": "#/definitions/ContractStatus"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "ContractStatus": {
+      "description": "What users can do at the moment. The owner of the factory decides.\n\nChanges to the configuration, viewing keys and permits are always possible.",
+      "oneOf": [
+        {
+          "description": "Everything is possible.",
+          "type": "string",
+          "enum": [
+            "active"
+          ]
+        },
+        {
+          "description": "Nothing moves: no swaps, deposits, withdrawals, transfers or fee collection.",
+          "type": "string",
+          "enum": [
+            "freeze_all"
+          ]
+        },
+        {
+          "description": "Liquidity providers can withdraw and protocol fees can be collected, and that is all.",
+          "type": "string",
+          "enum": [
+            "lp_withdraw_only"
+          ]
+        }
+      ]
+    }
+  }
+}

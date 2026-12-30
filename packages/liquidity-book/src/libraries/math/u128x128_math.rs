@@ -64,7 +64,8 @@ impl U128x128Math for U256 {
         let mut x = *self;
 
         if x == 1 {
-            return Ok(I256::from(-128));
+            // log2(2^-128), as a 128.128 fixed-point number
+            return Ok(I256::from(-128) << 128);
         }
         if x == 0 {
             return Err(U128x128MathError::LogUnderflow);
@@ -129,7 +130,7 @@ impl U128x128Math for U256 {
     /// * `y` - A relative number without any decimals, needs to be between ]2^21; 2^21[
     fn pow(&self, y: I256) -> Result<U256, U128x128MathError> {
         let mut invert = false;
-        let abs_y = y.abs().as_u128();
+        let abs_y = y.unsigned_abs();
 
         if y == 0 {
             return Ok(SCALE);
@@ -139,9 +140,12 @@ impl U128x128Math for U256 {
             invert = !invert;
         }
 
-        let mut result = SCALE;
+        // stays at 0 when `y` is out of range, so that it is reported as an underflow below
+        let mut result = U256::ZERO;
 
         if abs_y < 0x100000 {
+            result = SCALE;
+
             let mut squared = *self;
             if *self > U256::from(0xffffffffffffffffffffffffffffffffu128) {
                 squared = U256::MAX / squared;
@@ -149,7 +153,7 @@ impl U128x128Math for U256 {
             }
 
             for i in 0..20 {
-                if (abs_y & (1 << i)) != 0 {
+                if abs_y & (U256::ONE << i) != U256::ZERO {
                     result = (result * squared) >> 128;
                 }
                 squared = (squared * squared) >> 128;
@@ -227,7 +231,7 @@ mod tests {
     fn test_log2_x_equals_1() {
         let x = U256::ONE;
         let result = U128x128Math::log2(&x).unwrap();
-        assert_eq!(result, I256::from(-128));
+        assert_eq!(result, I256::from(-128) << 128);
     }
 
     #[test]

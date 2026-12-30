@@ -4,16 +4,11 @@
   "type": "object",
   "required": [
     "active_id",
-    "admin_auth",
     "bin_step",
-    "entropy",
     "factory",
-    "lb_token_implementation",
     "pair_parameters",
-    "query_auth",
     "token_x",
-    "token_y",
-    "viewing_key"
+    "token_y"
   ],
   "properties": {
     "active_id": {
@@ -21,37 +16,22 @@
       "format": "uint32",
       "minimum": 0.0
     },
-    "admin_auth": {
-      "$ref": "#/definitions/RawContract"
-    },
     "bin_step": {
       "type": "integer",
       "format": "uint16",
       "minimum": 0.0
     },
-    "entropy": {
-      "type": "string"
-    },
     "factory": {
       "$ref": "#/definitions/ContractInfo"
     },
-    "lb_token_implementation": {
-      "$ref": "#/definitions/Implementation"
-    },
     "pair_parameters": {
       "$ref": "#/definitions/StaticFeeParameters"
-    },
-    "query_auth": {
-      "$ref": "#/definitions/RawContract"
     },
     "token_x": {
       "$ref": "#/definitions/TokenType"
     },
     "token_y": {
       "$ref": "#/definitions/TokenType"
-    },
-    "viewing_key": {
-      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -71,41 +51,6 @@
         },
         "code_hash": {
           "default": "",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false
-    },
-    "Implementation": {
-      "type": "object",
-      "required": [
-        "code_hash",
-        "id"
-      ],
-      "properties": {
-        "code_hash": {
-          "type": "string"
-        },
-        "id": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0.0
-        }
-      },
-      "additionalProperties": false
-    },
-    "RawContract": {
-      "description": "A contract that does not contain a validated address. Should be accepted as user input because we shouldn't assume addresses are verified Addrs. https://docs.rs/cosmwasm-std/latest/cosmwasm_std/struct.Addr.html",
-      "type": "object",
-      "required": [
-        "address",
-        "code_hash"
-      ],
-      "properties": {
-        "address": {
-          "type": "string"
-        },
-        "code_hash": {
           "type": "string"
         }
       },

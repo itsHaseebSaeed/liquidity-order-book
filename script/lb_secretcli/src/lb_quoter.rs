@@ -1,14 +1,10 @@
 mod example_data;
 
-use cosmwasm_std::{Addr, ContractInfo, Uint128};
-use example_data::{ExampleData, VariousAddr, ACTIVE_ID, BIN_STEP};
+use cosmwasm_std::{ContractInfo, Uint128};
+use example_data::ExampleData;
 use liquidity_book::{
     core::{RawContract, TokenType},
-    interfaces::{
-        lb_factory,
-        lb_pair::{self, FactoryResponse},
-        lb_quoter::*,
-    },
+    interfaces::lb_quoter::*,
 };
 use std::{
     env,
@@ -22,19 +18,6 @@ macro_rules! print_instantiate_message {
         $(
             writeln!($file,
                 "```sh\nsecretcli tx compute instantiate 1 '{}'\n```",
-                serde_json::to_string_pretty(&$var).unwrap()
-            )?;
-            writeln!($file, "")?;
-        )+
-    };
-}
-
-macro_rules! print_execute_messages {
-    ($file:ident, $($var:ident),+ $(,)?) => {
-        $(
-            writeln!($file,
-                "### {}\n\n```sh\nsecretcli tx compute execute secret1foobar '{}'\n```",
-                stringify!($var),
                 serde_json::to_string_pretty(&$var).unwrap()
             )?;
             writeln!($file, "")?;
@@ -74,8 +57,8 @@ pub fn main() -> io::Result<()> {
     // -- Instantiate Message
 
     let instantiate_msg = InstantiateMsg {
-        factory_v2_2: Some(RawContract::example()),
-        router_v2_2: Some(RawContract::example()),
+        factory_v2_2: RawContract::example(),
+        router_v2_2: RawContract::example(),
     };
 
     writeln!(file, "## Instantiate Message\n")?;
@@ -87,12 +70,12 @@ pub fn main() -> io::Result<()> {
 
     let get_factory = QueryMsg::GetFactoryV2_2 {};
     let get_factory_response = FactoryV2_2Response {
-        factory_v2_2: Some(ContractInfo::example()),
+        factory_v2_2: ContractInfo::example(),
     };
 
     let get_router = QueryMsg::GetRouterV2_2 {};
     let get_router_response = RouterV2_2Response {
-        router_v2_2: Some(ContractInfo::example()),
+        router_v2_2: ContractInfo::example(),
     };
 
     let find_best_path_from_amount_in = QueryMsg::FindBestPathFromAmountIn {
@@ -101,7 +84,11 @@ pub fn main() -> io::Result<()> {
     };
     let find_best_path_from_amount_in_response = Quote::example();
 
-    // TODO: find_best_path_from_amount_out
+    let find_best_path_from_amount_out = QueryMsg::FindBestPathFromAmountOut {
+        route: vec![TokenType::example(), TokenType::example()],
+        amount_out: Uint128::new(980_000),
+    };
+    let find_best_path_from_amount_out_response = Quote::example();
 
     writeln!(file, "## Query Messages with responses\n")?;
     print_query_messages_with_responses!(
@@ -111,6 +98,10 @@ pub fn main() -> io::Result<()> {
         (
             find_best_path_from_amount_in,
             find_best_path_from_amount_in_response
+        ),
+        (
+            find_best_path_from_amount_out,
+            find_best_path_from_amount_out_response
         )
     );
 

@@ -5,7 +5,6 @@
 //! It should be used for off-chain purposes, like calculating the best path for a swap
 
 mod contract;
-mod helper;
 mod query;
 mod state;
 

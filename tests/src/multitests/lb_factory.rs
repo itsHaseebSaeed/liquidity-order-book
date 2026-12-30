@@ -1,79 +1,68 @@
-use crate::multitests::test_helper::*;
-use anyhow::Ok;
-use lb_libraries::math::{
-    encoded::{MASK_UINT12, MASK_UINT20},
-    u24::U24,
-};
-use serial_test::serial;
-use shade_multi_test::{
+use super::{
     interfaces::{lb_factory, lb_pair, snip20},
-    multi::{lb_pair::LbPair, lb_staking::LbStaking, lb_token::LbToken},
+    test_helper::*,
 };
-use shade_protocol::{
-    c_std::{
-        ContractInfo,
-        StdError::{self, GenericErr},
-    },
-    liquidity_book::{lb_factory::PresetResponse, lb_pair::RewardsDistributionAlgorithm},
-    swap::core::TokenType,
-    utils::MultiTestable,
+use crate::compat;
+use anyhow::Ok;
+use cosmwasm_std::{ContractInfo, StdError};
+use liquidity_book::{
+    core::TokenType,
+    interfaces::lb_factory::PresetResponse,
+    libraries::math::encoded::{MASK_UINT12, MASK_UINT20},
 };
 
 #[test]
-#[serial]
 pub fn test_setup() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, _deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, _deployed_contracts) = setup(None)?;
     //query fee recipient
-    let fee_recipient = lb_factory::query_fee_recipient(&mut app, &lb_factory.clone().into())?;
+    let fee_recipient = lb_factory::query_fee_recipient(&mut app, &lb_factory.clone())?;
 
     assert_eq!(fee_recipient.as_str(), addrs.joker().as_str());
 
     //query getMinBinStep
-    let min_bin_step = lb_factory::query_min_bin_step(&mut app, &lb_factory.clone().into())?;
+    let min_bin_step = lb_factory::query_min_bin_step(&mut app, &lb_factory.clone())?;
     assert_eq!(min_bin_step, 1u8); // fixed in contract
 
     Ok(())
 }
 
 #[test]
-#[serial]
 pub fn test_set_lb_pair_implementation() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, _deployed_contracts, _, _) = setup(None, None)?;
-    let lb_pair_stored_code = app.store_code(LbPair::default().contract());
+    let (mut app, lb_factory, _deployed_contracts) = setup(None)?;
+    let lb_pair_stored_code = app.store_code(compat::pair());
 
     lb_factory::set_lb_pair_implementation(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         lb_pair_stored_code.code_id,
         lb_pair_stored_code.code_hash,
     )?;
-    let lb_pair_code_info = lb_factory::query_lb_pair_implementation(&mut app, &lb_factory.into())?;
+    let lb_pair_code_info = lb_factory::query_lb_pair_implementation(&mut app, &lb_factory)?;
     assert_eq!(lb_pair_stored_code.code_id, lb_pair_code_info.id);
 
     Ok(())
 }
 
 #[test]
-#[serial]
 pub fn test_revert_set_lb_pair_implementation() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, _deployed_contracts, _, _) = setup(None, None)?;
-    let lb_pair_stored_code = app.store_code(LbPair::default().contract());
+    let (mut app, lb_factory, _deployed_contracts) = setup(None)?;
+    let lb_pair_stored_code = app.store_code(compat::pair());
 
     lb_factory::set_lb_pair_implementation(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         lb_pair_stored_code.code_id,
         lb_pair_stored_code.code_hash.clone(),
     )?;
     let err = lb_factory::set_lb_pair_implementation(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.into(),
+        &lb_factory,
         lb_pair_stored_code.code_id,
         lb_pair_stored_code.code_hash,
     );
@@ -81,7 +70,7 @@ pub fn test_revert_set_lb_pair_implementation() -> Result<(), anyhow::Error> {
     assert_eq!(
         err.unwrap_err(),
         StdError::generic_err(format!(
-            "LB implementation is already set to code ID {}!",
+            "Lb implementation is already set to code ID {}!",
             lb_pair_stored_code.code_id
         ))
     );
@@ -90,29 +79,9 @@ pub fn test_revert_set_lb_pair_implementation() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
-pub fn test_set_lb_token_implementation() -> Result<(), anyhow::Error> {
-    let addrs = init_addrs();
-    let (mut app, lb_factory, _deployed_contracts, _, _) = setup(None, None)?;
-    let lb_token_stored_code = app.store_code(LbToken::default().contract());
-    lb_factory::set_lb_token_implementation(
-        &mut app,
-        addrs.admin().as_str(),
-        &lb_factory.clone().into(),
-        lb_token_stored_code.code_id,
-        lb_token_stored_code.code_hash,
-    )?;
-    let lb_token_code_info =
-        lb_factory::query_lb_token_implementation(&mut app, &lb_factory.into())?;
-    assert_eq!(lb_token_stored_code.code_id, lb_token_code_info.id);
-    Ok(())
-}
-
-#[test]
-#[serial]
 pub fn test_create_lb_pair() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, deployed_contracts) = setup(None)?;
 
     // 3. Create an LBPair.
 
@@ -124,19 +93,17 @@ pub fn test_create_lb_pair() -> Result<(), anyhow::Error> {
     lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
 
     // 4. Check if the number of LBPairs is 1.
     let all_pairs = lb_factory::query_all_lb_pairs(
         &mut app,
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         token_x.clone(),
         token_y.clone(),
     )?;
@@ -145,7 +112,7 @@ pub fn test_create_lb_pair() -> Result<(), anyhow::Error> {
     // 5. Get the LBPair information using `factory.getLBPairInformation`.
     let lb_pair_info = lb_factory::query_lb_pair_information(
         &mut app,
-        &lb_factory.into(),
+        &lb_factory,
         token_x.clone(),
         token_y.clone(),
         DEFAULT_BIN_STEP,
@@ -157,14 +124,9 @@ pub fn test_create_lb_pair() -> Result<(), anyhow::Error> {
     assert!(!lb_pair_info.ignored_for_routing);
 
     // 6. Validate that the returned information matches the expected values (binStep, LBPair address, createdByOwner, ignoredForRouting).
-    //SORTED token
-    if token_x.unique_key() < token_y.unique_key() {
-        assert_eq!(lb_pair_info.info.token_x, token_x);
-        assert_eq!(lb_pair_info.info.token_y, token_y);
-    } else {
-        assert_eq!(lb_pair_info.info.token_x, token_y);
-        assert_eq!(lb_pair_info.info.token_y, token_x);
-    }
+    // the pair keeps the order in which its creator gave the tokens
+    assert_eq!(lb_pair_info.lb_pair.token_x, token_x);
+    assert_eq!(lb_pair_info.lb_pair.token_y, token_y);
 
     let (
         base_factor,
@@ -174,7 +136,7 @@ pub fn test_create_lb_pair() -> Result<(), anyhow::Error> {
         variable_fee_control,
         protocol_share,
         max_volatility_accumulator,
-    ) = lb_pair::query_static_fee_params(&app, &lb_pair_info.info.contract)?;
+    ) = lb_pair::query_static_fee_params(&app, &lb_pair_info.lb_pair.contract)?;
     assert_eq!(base_factor, DEFAULT_BASE_FACTOR);
     assert_eq!(filter_period, DEFAULT_FILTER_PERIOD);
     assert_eq!(decay_period, DEFAULT_DECAY_PERIOD);
@@ -187,7 +149,7 @@ pub fn test_create_lb_pair() -> Result<(), anyhow::Error> {
     );
 
     let (volatility_accumulator, volatility_reference, id_reference, time_of_last_update) =
-        lb_pair::query_variable_fee_params(&app, &lb_pair_info.info.contract)?;
+        lb_pair::query_variable_fee_params(&app, &lb_pair_info.lb_pair.contract)?;
 
     assert_eq!(volatility_reference, 0);
     assert_eq!(volatility_accumulator, 0);
@@ -198,10 +160,9 @@ pub fn test_create_lb_pair() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_create_lb_pair_factory_unlocked() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, deployed_contracts) = setup(None)?;
 
     let shd = extract_contract_info(&deployed_contracts, SHADE)?;
     let sscrt = extract_contract_info(&deployed_contracts, SSCRT)?;
@@ -211,13 +172,11 @@ pub fn test_create_lb_pair_factory_unlocked() -> Result<(), anyhow::Error> {
     let res = lb_factory::create_lb_pair(
         &mut app,
         addrs.batman().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     );
     assert_eq!(
         res.unwrap_err(),
@@ -231,7 +190,7 @@ pub fn test_create_lb_pair_factory_unlocked() -> Result<(), anyhow::Error> {
     lb_factory::set_preset_open_state(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         true,
     )?;
@@ -239,18 +198,16 @@ pub fn test_create_lb_pair_factory_unlocked() -> Result<(), anyhow::Error> {
     lb_factory::create_lb_pair(
         &mut app,
         addrs.batman().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
     // query and check if created by owner == false
     let lb_pair_info = lb_factory::query_lb_pair_information(
         &mut app,
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         token_x.clone(),
         token_y.clone(),
         DEFAULT_BIN_STEP,
@@ -262,7 +219,7 @@ pub fn test_create_lb_pair_factory_unlocked() -> Result<(), anyhow::Error> {
     lb_factory::set_preset_open_state(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         false,
     )?;
@@ -270,13 +227,11 @@ pub fn test_create_lb_pair_factory_unlocked() -> Result<(), anyhow::Error> {
     let res = lb_factory::create_lb_pair(
         &mut app,
         addrs.scare_crow().as_str(),
-        &lb_factory.into(),
+        &lb_factory,
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x,
         token_y,
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     );
     assert_eq!(
         res.unwrap_err(),
@@ -290,11 +245,9 @@ pub fn test_create_lb_pair_factory_unlocked() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, deployed_contracts, admin_contract, query_contract) =
-        setup(None, None)?;
+    let (mut app, lb_factory, deployed_contracts) = setup(None)?;
 
     let shd = extract_contract_info(&deployed_contracts, SHADE)?;
     let sscrt = extract_contract_info(&deployed_contracts, SSCRT)?;
@@ -304,13 +257,11 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
     let res = lb_factory::create_lb_pair(
         &mut app,
         addrs.batman().as_str(),
-        &lb_factory.into(),
+        &lb_factory,
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     );
     //Check failing error
     assert_eq!(
@@ -322,26 +273,17 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
         ))
     );
 
-    let new_lb_factory = lb_factory::init(
-        &mut app,
-        addrs.admin().as_str(),
-        addrs.admin(),
-        admin_contract.into(),
-        query_contract.into(), // query_auth should be here,
-        addrs.admin(),
-    )?;
+    let new_lb_factory = lb_factory::init(&mut app, addrs.admin().as_str(), addrs.admin())?;
 
     //can't create a pair if the preset is not set
     let res = lb_factory::create_lb_pair(
         &mut app,
         addrs.batman().as_str(),
-        &new_lb_factory.clone().into(),
+        &new_lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x,
         token_y,
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     );
     //Check failing error
     assert_eq!(
@@ -352,7 +294,7 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
     lb_factory::set_pair_preset(
         &mut app,
         addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
+        &new_lb_factory.clone(),
         DEFAULT_BIN_STEP,
         DEFAULT_BASE_FACTOR,
         DEFAULT_FILTER_PERIOD,
@@ -362,11 +304,6 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
         DEFAULT_PROTOCOL_SHARE,
         DEFAULT_MAX_VOLATILITY_ACCUMULATOR,
         DEFAULT_OPEN_STATE,
-        DEFAULT_TOTAL_REWARD_BINS,
-        Some(RewardsDistributionAlgorithm::TimeBasedRewards),
-        1,
-        100,
-        None,
     )?;
 
     //can't create a pair if quote asset is not whitelisted
@@ -377,13 +314,11 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
     let res = lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
+        &new_lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     );
     //Check failing error
     assert_eq!(
@@ -397,7 +332,7 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
     lb_factory::add_quote_asset(
         &mut app,
         addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
+        &new_lb_factory.clone(),
         TokenType::CustomToken {
             contract_addr: silk.address,
             token_code_hash: silk.code_hash,
@@ -406,7 +341,7 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
     lb_factory::add_quote_asset(
         &mut app,
         addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
+        &new_lb_factory.clone(),
         TokenType::CustomToken {
             contract_addr: sbtc.address.clone(),
             token_code_hash: sbtc.code_hash,
@@ -416,13 +351,11 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
     let res = lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
+        &new_lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_x.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     );
     //Check failing error
     assert_eq!(
@@ -436,77 +369,53 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
     let res = lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
+        &new_lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     );
     //Check failing error
     assert_eq!(
         res.unwrap_err(),
-        StdError::generic_err("The LBPair implementation has not been set yet!")
+        StdError::generic_err("The LbPair implementation has not been set yet!")
     );
 
     //can't create a pair the same pair twice
-    let lb_token_stored_code = app.store_code(LbToken::default().contract());
-    let lb_pair_stored_code = app.store_code(LbPair::default().contract());
-    let staking_contract = app.store_code(LbStaking::default().contract());
+    let lb_pair_stored_code = app.store_code(compat::pair());
 
     lb_factory::set_lb_pair_implementation(
         &mut app,
         addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
+        &new_lb_factory.clone(),
         lb_pair_stored_code.code_id,
         lb_pair_stored_code.code_hash,
-    )?;
-
-    lb_factory::set_lb_token_implementation(
-        &mut app,
-        addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
-        lb_token_stored_code.code_id,
-        lb_token_stored_code.code_hash,
-    )?;
-
-    lb_factory::set_staking_contract_implementation(
-        &mut app,
-        addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
-        staking_contract.code_id,
-        staking_contract.code_hash,
     )?;
 
     lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &new_lb_factory.clone().into(),
+        &new_lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
 
     let res = lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &new_lb_factory.into(),
+        &new_lb_factory,
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     );
 
     assert_eq!(
         res.unwrap_err(),
         StdError::generic_err(format!(
-            "LBPair ({}, {}, bin_step: {}) already exists!",
+            "LbPair ({}, {}, bin_step: {}) already exists!",
             token_x.unique_key(),
             token_y.unique_key(),
             DEFAULT_BIN_STEP
@@ -517,10 +426,9 @@ fn test_revert_create_lb_pair() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 fn test_fuzz_set_preset() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, _deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, _deployed_contracts) = setup(None)?;
     let mut bin_step: u16 = generate_random(0, 10000);
     let base_factor: u16 = generate_random(0, 10000);
     let mut filter_period: u16 = generate_random(0, 1000);
@@ -528,10 +436,10 @@ fn test_fuzz_set_preset() -> Result<(), anyhow::Error> {
     let mut reduction_factor: u16 = generate_random(0, 10000);
     let mut variable_fee_control: u32 = generate_random(0, 100000);
     let mut protocol_share: u16 = generate_random(0, 1000);
-    let mut max_volatility_accumulator: u32 = generate_random(0, 1000_000);
+    let mut max_volatility_accumulator: u32 = generate_random(0, 1_000_000);
     let is_open: bool = generate_random(0, 1) == 0;
 
-    let min_bin_step = lb_factory::query_min_bin_step(&mut app, &lb_factory.clone().into())?;
+    let min_bin_step = lb_factory::query_min_bin_step(&mut app, &lb_factory.clone())?;
 
     // Bounds checking for each parameter
     bin_step = bound(bin_step, min_bin_step as u16, u16::MAX);
@@ -542,10 +450,10 @@ fn test_fuzz_set_preset() -> Result<(), anyhow::Error> {
     protocol_share = bound(protocol_share, 0, 2_500);
     max_volatility_accumulator = bound(max_volatility_accumulator, 0, MASK_UINT20.as_u32());
 
-    lb_factory::set_pair_preset(
+    let result = lb_factory::set_pair_preset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         bin_step,
         base_factor,
         filter_period,
@@ -555,12 +463,20 @@ fn test_fuzz_set_preset() -> Result<(), anyhow::Error> {
         protocol_share,
         max_volatility_accumulator,
         is_open,
-        DEFAULT_TOTAL_REWARD_BINS,
-        Some(RewardsDistributionAlgorithm::TimeBasedRewards),
-        1,
-        100,
-        None,
-    )?;
+    );
+
+    // the highest possible fee must not be above 10%
+    let volatility = max_volatility_accumulator as u128 * bin_step as u128;
+    let base_fee = base_factor as u128 * bin_step as u128 * 10_000_000_000;
+    let variable_fee = (volatility * volatility * variable_fee_control as u128).div_ceil(100);
+    if base_fee + variable_fee > 100_000_000_000_000_000 {
+        assert_eq!(
+            result.unwrap_err(),
+            StdError::generic_err("Max total fee exceeded!")
+        );
+        return Ok(());
+    }
+    result?;
 
     let PresetResponse {
         base_factor: base_factor_view,
@@ -571,7 +487,7 @@ fn test_fuzz_set_preset() -> Result<(), anyhow::Error> {
         protocol_share: protocol_share_view,
         max_volatility_accumulator: max_volatility_accumulator_view,
         is_open: is_open_view,
-    } = lb_factory::query_preset(&mut app, &lb_factory.into(), bin_step)?;
+    } = lb_factory::query_preset(&mut app, &lb_factory, bin_step)?;
 
     assert_eq!(base_factor, base_factor_view);
     assert_eq!(filter_period, filter_period_view);
@@ -586,16 +502,15 @@ fn test_fuzz_set_preset() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 fn test_remove_preset() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, _deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, _deployed_contracts) = setup(None)?;
 
     // Set presets
     lb_factory::set_pair_preset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP + 1,
         DEFAULT_BASE_FACTOR,
         DEFAULT_FILTER_PERIOD,
@@ -605,17 +520,12 @@ fn test_remove_preset() -> Result<(), anyhow::Error> {
         DEFAULT_PROTOCOL_SHARE,
         DEFAULT_MAX_VOLATILITY_ACCUMULATOR,
         DEFAULT_OPEN_STATE,
-        DEFAULT_TOTAL_REWARD_BINS,
-        Some(RewardsDistributionAlgorithm::TimeBasedRewards),
-        1,
-        100,
-        None,
     )?;
 
     lb_factory::set_pair_preset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP - 1,
         DEFAULT_BASE_FACTOR,
         DEFAULT_FILTER_PERIOD,
@@ -625,29 +535,24 @@ fn test_remove_preset() -> Result<(), anyhow::Error> {
         DEFAULT_PROTOCOL_SHARE,
         DEFAULT_MAX_VOLATILITY_ACCUMULATOR,
         DEFAULT_OPEN_STATE,
-        DEFAULT_TOTAL_REWARD_BINS,
-        Some(RewardsDistributionAlgorithm::TimeBasedRewards),
-        1,
-        100,
-        None,
     )?;
 
-    let all_bin_steps = lb_factory::query_all_bin_steps(&mut app, &lb_factory.clone().into())?;
+    let all_bin_steps = lb_factory::query_all_bin_steps(&mut app, &lb_factory.clone())?;
     assert_eq!(all_bin_steps.len(), 3, "test_remove_preset::1");
 
     // Remove preset
     lb_factory::remove_preset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
     )?;
 
-    let all_bin_steps = lb_factory::query_all_bin_steps(&mut app, &lb_factory.clone().into())?;
+    let all_bin_steps = lb_factory::query_all_bin_steps(&mut app, &lb_factory.clone())?;
     assert_eq!(all_bin_steps.len(), 2, "test_remove_preset::2");
 
     // Expect getPreset to fail for removed bin_step
-    let res = lb_factory::query_preset(&mut app, &lb_factory.clone().into(), DEFAULT_BIN_STEP);
+    let res = lb_factory::query_preset(&mut app, &lb_factory.clone(), DEFAULT_BIN_STEP);
     assert!(
         res.is_err(),
         "Should revert because bin_step no longer exists"
@@ -657,7 +562,7 @@ fn test_remove_preset() -> Result<(), anyhow::Error> {
     let res = lb_factory::remove_preset(
         &mut app,
         addrs.batman().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
     );
     assert!(res.is_err(), "Should revert because not owner");
@@ -666,7 +571,7 @@ fn test_remove_preset() -> Result<(), anyhow::Error> {
     let res = lb_factory::remove_preset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.into(),
+        &lb_factory,
         DEFAULT_BIN_STEP,
     );
     assert!(
@@ -678,10 +583,9 @@ fn test_remove_preset() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_set_fees_parameters_on_pair() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, deployed_contracts) = setup(None)?;
 
     println!("{deployed_contracts:#?}");
 
@@ -692,13 +596,11 @@ pub fn test_set_fees_parameters_on_pair() -> Result<(), anyhow::Error> {
     lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
     // let liquidity_parameters = liquidity_parameters_generator(
     //     &deployed_contracts,
@@ -712,7 +614,7 @@ pub fn test_set_fees_parameters_on_pair() -> Result<(), anyhow::Error> {
     // 4. Check if the number of LBPairs is 1.
     let all_pairs = lb_factory::query_all_lb_pairs(
         &mut app,
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         token_x.clone(),
         token_y.clone(),
     )?;
@@ -729,13 +631,13 @@ pub fn test_set_fees_parameters_on_pair() -> Result<(), anyhow::Error> {
         old_volatility_reference,
         old_id_reference,
         old_time_of_last_update,
-    ) = lb_pair::query_variable_fee_params(&app, &all_pairs[0].info.contract)?;
+    ) = lb_pair::query_variable_fee_params(&app, &all_pairs[0].lb_pair.contract)?;
 
     // Set the fees parameters on pair
     lb_factory::set_fees_parameters_on_pair(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         token_x.clone(),
         token_y.clone(),
         DEFAULT_BIN_STEP,
@@ -757,7 +659,7 @@ pub fn test_set_fees_parameters_on_pair() -> Result<(), anyhow::Error> {
         variable_fee_control,
         protocol_share,
         max_volatility_accumulator,
-    ) = lb_pair::query_static_fee_params(&app, &all_pairs[0].info.contract)?;
+    ) = lb_pair::query_static_fee_params(&app, &all_pairs[0].lb_pair.contract)?;
 
     assert_eq!(base_factor, DEFAULT_BASE_FACTOR * 2);
     assert_eq!(filter_period, DEFAULT_FILTER_PERIOD * 2);
@@ -771,7 +673,7 @@ pub fn test_set_fees_parameters_on_pair() -> Result<(), anyhow::Error> {
     );
 
     let (volatility_accumulator, volatility_reference, id_reference, time_of_last_update) =
-        lb_pair::query_variable_fee_params(&app, &all_pairs[0].info.contract)?;
+        lb_pair::query_variable_fee_params(&app, &all_pairs[0].lb_pair.contract)?;
 
     assert_eq!(volatility_accumulator, old_volatility_accumulator);
     assert_eq!(volatility_reference, old_volatility_reference);
@@ -784,7 +686,7 @@ pub fn test_set_fees_parameters_on_pair() -> Result<(), anyhow::Error> {
     let res = lb_factory::set_fees_parameters_on_pair(
         &mut app,
         addrs.batman().as_str(),
-        &lb_factory.into(),
+        &lb_factory,
         token_x,
         token_y,
         DEFAULT_BIN_STEP,
@@ -803,19 +705,18 @@ pub fn test_set_fees_parameters_on_pair() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_set_fee_recipient() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, _deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, _deployed_contracts) = setup(None)?;
     lb_factory::set_fee_recipient(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         addrs.batman(),
     )?;
 
     // Assert fee recipient is set correctly
-    let fee_recipient = lb_factory::query_fee_recipient(&mut app, &lb_factory.clone().into())?;
+    let fee_recipient = lb_factory::query_fee_recipient(&mut app, &lb_factory.clone())?;
     assert_eq!(
         fee_recipient,
         addrs.batman().as_str(),
@@ -826,7 +727,7 @@ pub fn test_set_fee_recipient() -> Result<(), anyhow::Error> {
     let err = lb_factory::set_fee_recipient(
         &mut app,
         addrs.scare_crow().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         addrs.scare_crow(),
     );
     assert!(err.is_err());
@@ -835,7 +736,7 @@ pub fn test_set_fee_recipient() -> Result<(), anyhow::Error> {
     let err = lb_factory::set_fee_recipient(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.into(),
+        &lb_factory,
         addrs.batman(),
     );
     assert!(err.is_err(),);
@@ -844,41 +745,36 @@ pub fn test_set_fee_recipient() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_fuzz_open_presets() -> Result<(), anyhow::Error> {
     let addrs = init_addrs(); // Initialize addresses
-    let (mut app, lb_factory, _deployed_contracts, _, _) = setup(None, None)?; // Setup
+    let (mut app, lb_factory, _deployed_contracts) = setup(None)?; // Setup
 
-    let min_bin_step = lb_factory::query_min_bin_step(&mut app, &lb_factory.clone().into())?;
-    let max_bin_step = u16::MAX;
+    let min_bin_step = lb_factory::query_min_bin_step(&mut app, &lb_factory.clone())?;
+    // with a higher bin step, the fee of the default preset could be above the limit
+    let max_bin_step = 44;
 
     let bin_step: u16 = generate_random(min_bin_step as u16, max_bin_step);
 
     // Presets are not open to the public by default
     if bin_step == DEFAULT_BIN_STEP {
         let PresetResponse { is_open, .. } =
-            lb_factory::query_preset(&mut app, &lb_factory.clone().into(), bin_step)?;
+            lb_factory::query_preset(&mut app, &lb_factory.clone(), bin_step)?;
         assert!(!is_open, "test_fuzz_open_presets::1");
     } else {
-        let err = lb_factory::query_preset(&mut app, &lb_factory.clone().into(), bin_step);
+        let err = lb_factory::query_preset(&mut app, &lb_factory.clone(), bin_step);
         assert_eq!(
             err.unwrap_err(),
-            StdError::generic_err(
-                StdError::GenericErr {
-                    msg: format!(
-                        "Querier contract error: Bin step {} has no preset!",
-                        bin_step
-                    )
-                }
-                .to_string()
-            )
+            StdError::generic_err(format!(
+                "Querier contract error: Bin step {} has no preset!",
+                bin_step
+            ))
         );
     }
 
     lb_factory::set_pair_preset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         bin_step,
         DEFAULT_BASE_FACTOR,
         DEFAULT_FILTER_PERIOD,
@@ -888,21 +784,16 @@ pub fn test_fuzz_open_presets() -> Result<(), anyhow::Error> {
         DEFAULT_PROTOCOL_SHARE,
         DEFAULT_MAX_VOLATILITY_ACCUMULATOR,
         true,
-        DEFAULT_TOTAL_REWARD_BINS,
-        Some(RewardsDistributionAlgorithm::TimeBasedRewards),
-        1,
-        100,
-        None,
     )?;
     let PresetResponse { is_open, .. } =
-        lb_factory::query_preset(&mut app, &lb_factory.clone().into(), bin_step)?;
+        lb_factory::query_preset(&mut app, &lb_factory.clone(), bin_step)?;
     assert!(is_open, "test_fuzz_open_presets::2");
 
     // Can't set to the same state
     let err = lb_factory::set_preset_open_state(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         bin_step,
         true,
     );
@@ -915,20 +806,20 @@ pub fn test_fuzz_open_presets() -> Result<(), anyhow::Error> {
     lb_factory::set_preset_open_state(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         bin_step,
         false,
     )?;
 
     let PresetResponse { is_open, .. } =
-        lb_factory::query_preset(&mut app, &lb_factory.clone().into(), bin_step)?;
+        lb_factory::query_preset(&mut app, &lb_factory.clone(), bin_step)?;
     assert!(!is_open, "test_fuzz_open_presets::3");
 
     // Can't open if not the owner
     let err = lb_factory::set_preset_open_state(
         &mut app,
         addrs.batman().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         bin_step,
         true,
     );
@@ -938,7 +829,7 @@ pub fn test_fuzz_open_presets() -> Result<(), anyhow::Error> {
     let err = lb_factory::set_preset_open_state(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.into(),
+        &lb_factory,
         bin_step,
         false,
     );
@@ -948,16 +839,15 @@ pub fn test_fuzz_open_presets() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_add_quote_asset() -> Result<(), anyhow::Error> {
     let addrs = init_addrs(); // Initialize addresses
-    let (mut app, lb_factory, mut deployed_contracts, _, _) = setup(None, None)?; // Setup
+    let (mut app, lb_factory, mut deployed_contracts) = setup(None)?; // Setup
 
     let num_quote_assets_before =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     let _num_quote_assets =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     snip20::init(
         &mut app,
@@ -980,33 +870,33 @@ pub fn test_add_quote_asset() -> Result<(), anyhow::Error> {
     let new_token = token_type_snip20_generator(&sosmo)?;
     // Check if the new token is a quote asset
     let is_quote_asset =
-        lb_factory::query_is_quote_asset(&mut app, &lb_factory.clone().into(), new_token.clone())?;
+        lb_factory::query_is_quote_asset(&mut app, &lb_factory.clone(), new_token.clone())?;
     assert!(!is_quote_asset, "test_add_quote_asset::1");
 
     let _num_quote_assets =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     // Add the new token as a quote asset
     lb_factory::add_quote_asset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         new_token.clone(),
     )?;
 
     let _num_quote_assets =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     // Validate that the new token is now a quote asset
     let is_quote_asset =
-        lb_factory::query_is_quote_asset(&mut app, &lb_factory.clone().into(), new_token.clone())?;
+        lb_factory::query_is_quote_asset(&mut app, &lb_factory.clone(), new_token.clone())?;
     assert!(is_quote_asset, "test_add_quote_asset::2");
 
     let _num_quote_assets =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     let num_quote_assets_after =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     assert_eq!(
         num_quote_assets_after,
@@ -1018,7 +908,7 @@ pub fn test_add_quote_asset() -> Result<(), anyhow::Error> {
 
     let last_quote_asset = lb_factory::query_quote_asset_at_index(
         &mut app,
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         num_quote_assets_before,
     )?;
     assert_eq!(last_quote_asset, new_token, "test_add_quote_asset::6");
@@ -1027,7 +917,7 @@ pub fn test_add_quote_asset() -> Result<(), anyhow::Error> {
     let err = lb_factory::add_quote_asset(
         &mut app,
         addrs.batman().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         new_token.clone(),
     );
     assert!(err.is_err());
@@ -1036,7 +926,7 @@ pub fn test_add_quote_asset() -> Result<(), anyhow::Error> {
     let err: Result<(), StdError> = lb_factory::add_quote_asset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.into(),
+        &lb_factory,
         new_token.clone(),
     );
     assert_eq!(
@@ -1051,14 +941,13 @@ pub fn test_add_quote_asset() -> Result<(), anyhow::Error> {
 }
 
 #[test]
-#[serial]
 pub fn test_remove_quote_asset() -> Result<(), anyhow::Error> {
     let addrs = init_addrs(); // Initialize addresses
-    let (mut app, lb_factory, mut deployed_contracts, _, _) = setup(None, None)?; // Setup
+    let (mut app, lb_factory, mut deployed_contracts) = setup(None)?; // Setup
 
     //SSCRT and SHD already added as quote asset
     let num_quote_assets_before =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     snip20::init(
         &mut app,
@@ -1079,46 +968,46 @@ pub fn test_remove_quote_asset() -> Result<(), anyhow::Error> {
     .unwrap();
 
     let _num_quote_assets =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     let usdc_info: ContractInfo = extract_contract_info(&deployed_contracts, USDC)?;
     let usdc_token_type = token_type_snip20_generator(&usdc_info)?;
     let usdc = usdc_token_type;
 
     let _num_quote_assets =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     // Add the new token as a quote asset
     lb_factory::add_quote_asset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         usdc.clone(),
     )?;
 
     let _num_quote_assets =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
 
     // Check if usdc is a quote asset
     let is_quote_asset =
-        lb_factory::query_is_quote_asset(&mut app, &lb_factory.clone().into(), usdc.clone())?;
+        lb_factory::query_is_quote_asset(&mut app, &lb_factory.clone(), usdc.clone())?;
     assert!(is_quote_asset, "test_remove_quote_asset::1");
 
     // Remove usdc as a quote asset
     lb_factory::remove_quote_asset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         usdc.clone(),
     )?;
 
     // Validate that usdc is no longer a quote asset
     let is_quote_asset =
-        lb_factory::query_is_quote_asset(&mut app, &lb_factory.clone().into(), usdc.clone())?;
+        lb_factory::query_is_quote_asset(&mut app, &lb_factory.clone(), usdc.clone())?;
     assert!(!is_quote_asset, "test_remove_quote_asset::2");
 
     let num_quote_assets_after =
-        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone().into())?;
+        lb_factory::query_number_of_quote_assets(&mut app, &lb_factory.clone())?;
     assert_eq!(
         num_quote_assets_after, num_quote_assets_before,
         "test_remove_quote_asset::3"
@@ -1128,24 +1017,22 @@ pub fn test_remove_quote_asset() -> Result<(), anyhow::Error> {
     let err = lb_factory::remove_quote_asset(
         &mut app,
         addrs.batman().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         usdc.clone(),
     );
     assert!(err.is_err());
 
     // Try to remove usdc again, should revert
-    let err =
-        lb_factory::remove_quote_asset(&mut app, addrs.admin().as_str(), &lb_factory.into(), usdc);
+    let err = lb_factory::remove_quote_asset(&mut app, addrs.admin().as_str(), &lb_factory, usdc);
     assert!(err.is_err());
 
     Ok(())
 }
 
 #[test]
-#[serial]
 pub fn test_force_decay() -> Result<(), anyhow::Error> {
     let addrs = init_addrs(); // Initialize addresses
-    let (mut app, lb_factory, deployed_contracts, _, _) = setup(None, None)?; // Setup
+    let (mut app, lb_factory, deployed_contracts) = setup(None)?; // Setup
 
     let sscrt_info = extract_contract_info(&deployed_contracts, SSCRT)?;
     let sscrt = token_type_snip20_generator(&sscrt_info)?;
@@ -1157,45 +1044,36 @@ pub fn test_force_decay() -> Result<(), anyhow::Error> {
     lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         DEFAULT_BIN_STEP,
         ID_ONE,
         sscrt.clone(),
         shd.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
 
-    let all_pairs =
-        lb_factory::query_all_lb_pairs(&mut app, &lb_factory.clone().into(), sscrt, shd)?;
+    let all_pairs = lb_factory::query_all_lb_pairs(&mut app, &lb_factory.clone(), sscrt, shd)?;
 
-    let lb_pair = all_pairs[0].clone().info;
+    let lb_pair = all_pairs[0].clone().lb_pair;
 
     // Force decay on the created LBPair
     lb_factory::force_decay(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         lb_pair.clone(),
     )?;
 
     // Try to force decay when not the owner
-    let err = lb_factory::force_decay(
-        &mut app,
-        addrs.batman().as_str(),
-        &lb_factory.into(),
-        lb_pair,
-    );
+    let err = lb_factory::force_decay(&mut app, addrs.batman().as_str(), &lb_factory, lb_pair);
     assert!(err.is_err());
 
     Ok(())
 }
 
 #[test]
-#[serial]
 pub fn test_get_all_lb_pair() -> Result<(), anyhow::Error> {
     let addrs = init_addrs();
-    let (mut app, lb_factory, deployed_contracts, _, _) = setup(None, None)?;
+    let (mut app, lb_factory, deployed_contracts) = setup(None)?;
 
     // 3. Create an LBPair.
 
@@ -1207,7 +1085,7 @@ pub fn test_get_all_lb_pair() -> Result<(), anyhow::Error> {
     lb_factory::set_pair_preset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         5,
         DEFAULT_BASE_FACTOR,
         DEFAULT_FILTER_PERIOD,
@@ -1217,17 +1095,12 @@ pub fn test_get_all_lb_pair() -> Result<(), anyhow::Error> {
         DEFAULT_PROTOCOL_SHARE,
         DEFAULT_MAX_VOLATILITY_ACCUMULATOR,
         DEFAULT_OPEN_STATE,
-        DEFAULT_TOTAL_REWARD_BINS,
-        Some(RewardsDistributionAlgorithm::TimeBasedRewards),
-        1,
-        100,
-        None,
     )?;
 
     lb_factory::set_pair_preset(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         20,
         DEFAULT_BASE_FACTOR,
         DEFAULT_FILTER_PERIOD,
@@ -1237,94 +1110,31 @@ pub fn test_get_all_lb_pair() -> Result<(), anyhow::Error> {
         DEFAULT_PROTOCOL_SHARE,
         DEFAULT_MAX_VOLATILITY_ACCUMULATOR,
         DEFAULT_OPEN_STATE,
-        DEFAULT_TOTAL_REWARD_BINS,
-        Some(RewardsDistributionAlgorithm::TimeBasedRewards),
-        1,
-        100,
-        None,
     )?;
 
     lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         5,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
 
     lb_factory::create_lb_pair(
         &mut app,
         addrs.admin().as_str(),
-        &lb_factory.clone().into(),
+        &lb_factory.clone(),
         20,
         ID_ONE,
         token_x.clone(),
         token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
     )?;
 
-    let all_pairs = lb_factory::query_all_lb_pairs(&mut app, &lb_factory.into(), token_x, token_y)?;
+    let all_pairs = lb_factory::query_all_lb_pairs(&mut app, &lb_factory, token_x, token_y)?;
 
     assert_eq!(all_pairs.len(), 2);
-
-    Ok(())
-}
-
-#[test]
-#[serial]
-pub fn test_invalid_reward_bins_error() -> Result<(), anyhow::Error> {
-    let addrs = init_addrs();
-    let (mut app, lb_factory, deployed_contracts, _, _) = setup(None, None)?;
-
-    lb_factory::set_pair_preset(
-        &mut app,
-        addrs.admin().as_str(),
-        &lb_factory.clone().into(),
-        DEFAULT_BIN_STEP,
-        DEFAULT_BASE_FACTOR,
-        DEFAULT_FILTER_PERIOD,
-        DEFAULT_DECAY_PERIOD,
-        DEFAULT_REDUCTION_FACTOR,
-        DEFAULT_VARIABLE_FEE_CONTROL,
-        DEFAULT_PROTOCOL_SHARE,
-        DEFAULT_MAX_VOLATILITY_ACCUMULATOR,
-        DEFAULT_OPEN_STATE,
-        U24::MAX + 1,
-        Some(RewardsDistributionAlgorithm::TimeBasedRewards),
-        1,
-        100,
-        None,
-    )?;
-
-    let shd = extract_contract_info(&deployed_contracts, SHADE)?;
-    let sscrt = extract_contract_info(&deployed_contracts, SILK)?;
-
-    let token_x = token_type_snip20_generator(&shd)?;
-    let token_y = token_type_snip20_generator(&sscrt)?;
-
-    let res = lb_factory::create_lb_pair(
-        &mut app,
-        addrs.admin().as_str(),
-        &lb_factory.clone().into(),
-        DEFAULT_BIN_STEP,
-        ID_ONE,
-        token_x.clone(),
-        token_y.clone(),
-        "viewing_key".to_string(),
-        "entropy".to_string(),
-    );
-
-    assert_eq!(
-        res,
-        Err(GenericErr {
-            msg: "Invalid input!".to_string()
-        })
-    );
 
     Ok(())
 }

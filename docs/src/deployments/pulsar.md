@@ -1,5 +1,9 @@
 # Pulsar Testnet
 
+```admonish warning
+These contracts were made from an old version of the code. They do not have the repairs since then, and they do not understand the current messages. Do not use them.
+```
+
 ```json
 {
   "admin_auth": {

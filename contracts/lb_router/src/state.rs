@@ -1,55 +1,54 @@
 use cosmwasm_schema::cw_serde;
 use cosmwasm_std::{Addr, Uint128};
-use liquidity_book::{
-    core::TokenType,
-    interfaces::{lb_factory::ILbFactory, lb_pair::ILbPair, lb_router::Version},
-};
+use liquidity_book::interfaces::{lb_factory::ILbFactory, lb_pair::ILbPair};
 use secret_toolkit::{serialization::Json, storage::Item};
 
-pub const FACTORY_V2_2: Item<ILbFactory> = Item::new(b"factory_v2_2");
+pub static FACTORY_V2_2: Item<ILbFactory> = Item::new(b"factory_v2_2");
 
-pub const EPHEMERAL_ADD_LIQUIDITY: Item<EphemeralAddLiquidity> =
-    Item::new(b"ephemeral_add_liquidity");
-pub const EPHEMERAL_REMOVE_LIQUIDITY: Item<EphemeralRemoveLiquidity> =
-    Item::new(b"ephemeral_remove_liquidity");
-pub const EPHEMERAL_SWAP: Item<EphemeralSwap, Json> = Item::new(b"ephemeral_swap");
-pub const EPHEMERAL_SWAP_FOR_EXACT: Item<EphemeralSwapForExact, Json> =
-    Item::new(b"ephemeral_swap_for_exact");
+/// The viewing keys of the router are made from this.
+pub static SECRET: Item<[u8; 32]> = Item::new(b"secret");
+
+/// What the router does at the moment, while it waits for the answer of another contract. Empty
+/// between two transactions.
+pub static PENDING: Item<Pending, Json> = Item::new(b"pending");
 
 #[cw_serde]
-pub struct EphemeralAddLiquidity {
+pub enum Pending {
+    CreateLbPair,
+    AddLiquidity(AddLiquidity),
+    RemoveLiquidity(RemoveLiquidity),
+    Swap(Swap),
+}
+
+#[cw_serde]
+pub struct AddLiquidity {
     pub amount_x_min: Uint128,
     pub amount_y_min: Uint128,
     pub deposit_ids: Vec<u32>,
 }
 
 #[cw_serde]
-pub struct EphemeralRemoveLiquidity {
+pub struct RemoveLiquidity {
     pub amount_x_min: Uint128,
     pub amount_y_min: Uint128,
+    /// The user has named the tokens in another order than the pair.
     pub is_wrong_order: bool,
 }
 
 #[cw_serde]
-pub struct EphemeralSwap {
-    pub amount_in: Uint128, // updates each loop
+pub struct Swap {
+    pub amount_in: Uint128,
     pub amount_out_min: Uint128,
-    pub pairs: Vec<ILbPair>,
-    pub versions: Vec<Version>,
-    pub token_path: Vec<TokenType>,
-    pub position: u32,    // updates each loop
-    pub swap_for_y: bool, // updates each loop
-    pub to: Addr,         // the final swap output recipient
+    /// The swaps to do, the first one first.
+    pub hops: Vec<Hop>,
+    /// The swap whose result the router waits for.
+    pub position: u32,
+    /// Who gets the output of the last swap.
+    pub to: Addr,
 }
 
 #[cw_serde]
-pub struct EphemeralSwapForExact {
-    pub amounts_in: Vec<Uint128>, // calculated at the start
-    pub amount_out: Uint128,
-    pub pairs: Vec<ILbPair>,
-    pub versions: Vec<Version>,
-    pub token_path: Vec<TokenType>,
-    pub position: u32,    // updates each loop
-    pub swap_for_y: bool, // updates each loop
-    pub to: Addr,         // the final swap output recipient
+pub struct Hop {
+    pub pair: ILbPair,
+    pub swap_for_y: bool,
 }

@@ -1,29 +1,23 @@
 use crate::{
     execute::*,
     helper::*,
-    lb_token::{
-        approve_for_all, balance_of, balance_of_batch, is_approved_for_all, name, symbol,
-        total_supply, TOTAL_SUPPLY,
-    },
+    lb_token::{self, private},
     query::*,
     state::*,
     Error, Result,
 };
 use cosmwasm_std::{
-    entry_point, from_binary, to_binary, Addr, Binary, ContractInfo, CosmosMsg, Deps, DepsMut, Env,
-    Event, MessageInfo, Reply, Response, StdError, StdResult, SubMsg, SubMsgResult, Uint128,
-    Uint256, WasmMsg,
+    entry_point, to_binary, Binary, Deps, DepsMut, Env, MessageInfo, Reply, Response, SubMsg,
 };
 use liquidity_book::{
     core::TokenType,
-    interfaces::{lb_pair::*, lb_token, lb_token::state_structs::LbPair},
-    libraries::{constants, BinHelper, Bytes32, PackedUint128Math, PairParameters},
+    interfaces::{lb_factory::ILbFactory, lb_pair::*},
+    libraries::{Bytes32, PairParameters, PriceHelper},
 };
-// TODO: get rid of admin stuff and shade_protocol dependency
-use shade_protocol::admin::helpers::{validate_admin, AdminPermissions};
+use secret_toolkit::{snip20::set_viewing_key_msg, viewing_key::VIEWING_KEY_PREFIX};
 
-pub const INSTANTIATE_LB_TOKEN_REPLY_ID: u64 = 1u64;
-pub const FLASH_LOAN_REPLY_ID: u64 = 999u64;
+/// The hooks contract knows about the pending action.
+const BEFORE_HOOK_REPLY_ID: u64 = 1;
 
 #[entry_point]
 pub fn instantiate(
@@ -32,64 +26,14 @@ pub fn instantiate(
     info: MessageInfo,
     msg: InstantiateMsg,
 ) -> Result<Response> {
-    const LB_TOKEN_DECIMALS: u8 = 18;
-    // TODO: isn't this supposed to start at 0?
-    // const START_ORACLE_ID: u16 = 1;
+    // The factory is the only one that can create a pair, as in joe-v2. Otherwise anybody could
+    // make one that claims to belong to this factory.
+    if info.sender != msg.factory.address {
+        return Err(Error::OnlyFactory);
+    }
 
-    // Initializing the Token Contract
-    let token_x_symbol = match msg.token_x.clone() {
-        TokenType::CustomToken {
-            contract_addr,
-            token_code_hash,
-        } => query_token_symbol(deps.as_ref(), token_code_hash, contract_addr)?,
-        TokenType::NativeToken { denom } => denom,
-    };
-
-    let token_y_symbol = match msg.token_y.clone() {
-        TokenType::CustomToken {
-            contract_addr,
-            token_code_hash,
-        } => query_token_symbol(deps.as_ref(), token_code_hash, contract_addr)?,
-        TokenType::NativeToken { denom } => denom,
-    };
-
-    // TODO: stop instantiating this separate LbToken contract
-
-    let instantiate_token_msg = lb_token::InstantiateMsg {
-        has_admin: false,
-        admin: None,
-        curators: [env.contract.address.clone()].to_vec(),
-        entropy: msg.entropy,
-        lb_pair_info: LbPair {
-            name: format!(
-                "Lb-token-{}-{}-{}",
-                token_x_symbol, token_y_symbol, &msg.bin_step
-            ),
-            symbol: format!("LB-{}-{}-{}", token_x_symbol, token_y_symbol, &msg.bin_step),
-            lb_pair_address: env.contract.address.clone(),
-            decimals: LB_TOKEN_DECIMALS,
-        },
-        initial_tokens: Vec::new(),
-    };
-
-    let mut response = Response::new();
-    response = response.add_submessage(SubMsg::reply_on_success(
-        CosmosMsg::Wasm(WasmMsg::Instantiate {
-            code_id: msg.lb_token_implementation.id,
-            code_hash: msg.lb_token_implementation.code_hash.clone(),
-            msg: to_binary(&instantiate_token_msg)?,
-            label: format!(
-                "{}-{}-Pair-Token-{}-{}",
-                token_x_symbol, token_y_symbol, msg.bin_step, env.block.height
-            ),
-            funds: vec![],
-            admin: None,
-        }),
-        INSTANTIATE_LB_TOKEN_REPLY_ID,
-    ));
-
-    let mut pair_parameters = PairParameters::default();
-    pair_parameters.set_static_fee_parameters(
+    let mut parameters = PairParameters::default();
+    parameters.set_static_fee_parameters(
         msg.pair_parameters.base_factor,
         msg.pair_parameters.filter_period,
         msg.pair_parameters.decay_period,
@@ -98,111 +42,92 @@ pub fn instantiate(
         msg.pair_parameters.protocol_share,
         msg.pair_parameters.max_volatility_accumulator,
     )?;
-    pair_parameters.set_active_id(msg.active_id)?;
-    // pair_parameters.set_oracle_id(START_ORACLE_ID); // Activating the oracle
-    pair_parameters.update_id_reference();
+    validate_fee_parameters(&parameters, msg.bin_step)?;
+    // makes sure that there is a price
+    PriceHelper::get_price_from_id(msg.active_id, msg.bin_step)?;
+    parameters.set_active_id(msg.active_id)?;
+    parameters.update_id_reference();
 
-    // RegisterReceiving Token
     let mut messages = vec![];
-    let viewing_key = msg.viewing_key;
-    for token in [&msg.token_x, &msg.token_y] {
-        if let TokenType::CustomToken { .. } = token {
-            register_pair_token(&env, &mut messages, token, &viewing_key)?;
-        }
+    for (item, key_item, token) in [
+        (&TOKEN_X, &VIEWING_KEY_X, msg.token_x),
+        (&TOKEN_Y, &VIEWING_KEY_Y, msg.token_y),
+    ] {
+        let token = token
+            .validate_snip20(deps.api)?
+            .ok_or(Error::TokenNotSupported)?;
+
+        // The pair looks up its own token balance with this key. Whoever knows it can read all
+        // transfers from and to the pair, so nobody gets to choose it or to see it. Each token has
+        // its own key, or else a malicious token could look into the other one.
+        let viewing_key = VIEWING_KEY_PREFIX.to_string()
+            + &Binary::from(random_bytes(&env, token.address.as_bytes())?).to_base64();
+
+        messages.push(set_viewing_key_msg(
+            viewing_key.clone(),
+            None,
+            0,
+            token.code_hash.clone(),
+            token.address.to_string(),
+        )?);
+        key_item.save(deps.storage, &viewing_key)?;
+        item.save(deps.storage, &TokenType::from(token))?;
     }
 
-    let state = State {
-        creator: info.sender,
-        // viewing_key,
-        admin_auth: msg.admin_auth.validate(deps.api)?,
-    };
-
-    // TODO: rename?
-    STATE.save(deps.storage, &state)?;
+    FACTORY.save(deps.storage, &ILbFactory(msg.factory))?;
     CONTRACT_STATUS.save(deps.storage, &ContractStatus::Active)?;
-    VIEWING_KEY.save(deps.storage, &viewing_key)?;
+    lb_token::set_viewing_key_seed(deps.storage, &random_bytes(&env, b"user_viewing_keys")?);
 
-    TOKEN_X.save(deps.storage, &msg.token_x)?;
-    TOKEN_Y.save(deps.storage, &msg.token_y)?;
     BIN_STEP.save(deps.storage, &msg.bin_step)?;
-
-    PARAMETERS.save(deps.storage, &pair_parameters)?;
+    PARAMETERS.save(deps.storage, &parameters)?;
     RESERVES.save(deps.storage, &Bytes32::default())?;
     PROTOCOL_FEES.save(deps.storage, &Bytes32::default())?;
-
-    TOTAL_SUPPLY.save(deps.storage, &Uint256::zero())?;
     HOOKS_PARAMETERS.save(deps.storage, &None)?;
 
-    LB_TOKEN.save(
-        deps.storage,
-        &ContractInfo {
-            address: Addr::unchecked(""),
-            code_hash: "".to_string(),
-        },
-    )?;
-
-    EPHEMERAL_LB_TOKEN.save(
-        deps.storage,
-        &EphemeralLbToken {
-            code_hash: msg.lb_token_implementation.code_hash,
-        },
-    )?;
-
-    response = response.add_messages(messages);
-    response = response.set_data(env.contract.address.as_bytes());
-
-    Ok(response)
+    // the factory reads the address of the new pair from here
+    Ok(Response::new()
+        .add_messages(messages)
+        .set_data(env.contract.address.as_bytes()))
 }
 
 #[entry_point]
-pub fn execute(
-    mut deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    msg: ExecuteMsg,
-) -> Result<Response> {
-    match CONTRACT_STATUS.load(deps.storage)? {
-        ContractStatus::FreezeAll => match msg {
-            ExecuteMsg::Mint { .. }
-            | ExecuteMsg::Swap { .. }
-            | ExecuteMsg::Burn { .. }
-            // | ExecuteMsg::Receive(..) 
-            => {
-                return Err(Error::TransactionBlock());
-            }
-            _ => {}
-        },
-        ContractStatus::LpWithdrawOnly => match msg {
-            ExecuteMsg::Mint { .. } | ExecuteMsg::Swap { .. } => {
-                return Err(Error::TransactionBlock());
-            }
-            _ => {}
-        },
-        ContractStatus::Active => {}
+pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> Result<Response> {
+    if !info.funds.is_empty() {
+        return Err(Error::NativeCoins);
     }
+    let locked = PENDING.may_load(deps.storage)?.is_some();
+    if locked && msg != (ExecuteMsg::FinishPayout {}) {
+        return Err(Error::Locked);
+    }
+    check_status(deps.as_ref(), &msg)?;
 
     match msg {
-        ExecuteMsg::Swap { swap_for_y, to } => swap(deps, env, info, swap_for_y, to),
-        ExecuteMsg::FlashLoan {
-            receiver,
-            amounts,
-            data,
-        } => flash_loan(deps, env, info, receiver, amounts, data),
-        ExecuteMsg::Mint {
-            to,
-            liquidity_configs,
-            refund_to,
-        } => mint(deps, env, info, to, liquidity_configs, refund_to),
-        ExecuteMsg::Burn {
-            from,
-            to,
-            ids,
-            amounts_to_burn,
-        } => burn(&mut deps, env, info, from, to, ids, amounts_to_burn),
-        ExecuteMsg::CollectProtocolFees {} => collect_protocol_fees(deps, env, info),
+        // These four can have a hook that runs before them.
+        ExecuteMsg::Swap { .. }
+        | ExecuteMsg::Mint { .. }
+        | ExecuteMsg::Burn { .. }
+        | ExecuteMsg::BatchTransferFrom { .. } => {
+            match before_hook(deps.as_ref(), &env, &info.sender, &msg)? {
+                Some(hook) => {
+                    PENDING.save(
+                        deps.storage,
+                        &Pending::Action {
+                            sender: info.sender,
+                            msg,
+                        },
+                    )?;
+                    Ok(Response::new()
+                        .add_submessage(SubMsg::reply_on_success(hook, BEFORE_HOOK_REPLY_ID)))
+                }
+                None => run(deps, env, info, msg),
+            }
+        }
+        ExecuteMsg::CollectProtocolFees {} => collect_protocol_fees(deps, &env, info),
         ExecuteMsg::IncreaseOracleLength { new_length } => {
             increase_oracle_length(deps, env, info, new_length)
         }
+
+        // for the factory
         ExecuteMsg::SetStaticFeeParameters {
             base_factor,
             filter_period,
@@ -213,7 +138,6 @@ pub fn execute(
             max_volatility_accumulator,
         } => set_static_fee_parameters(
             deps,
-            env,
             info,
             base_factor,
             filter_period,
@@ -227,74 +151,100 @@ pub fn execute(
             hooks_parameters,
             on_hooks_set_data,
         } => set_hooks_parameters(deps, env, info, hooks_parameters, on_hooks_set_data),
-        ExecuteMsg::ForceDecay {} => {
-            // TODO: this is kinda neat, but I think it's better to keep it inside the function
-            only_factory(&info.sender, &FACTORY.load(deps.storage)?.address)?;
-            force_decay(deps, env, info)
-        }
-        ExecuteMsg::BatchTransferFrom {
-            from,
-            to,
-            ids,
-            amounts,
-        } => batch_transfer_from(deps, env, info, from, to, ids, amounts),
+        ExecuteMsg::ForceDecay {} => force_decay(deps, info),
+        ExecuteMsg::UpdateCodeHashes {
+            token_x_code_hash,
+            token_y_code_hash,
+            factory_code_hash,
+        } => update_code_hashes(
+            deps,
+            env,
+            info,
+            token_x_code_hash,
+            token_y_code_hash,
+            factory_code_hash,
+        ),
 
         // lb-token
         ExecuteMsg::ApproveForAll { spender, approved } => {
-            approve_for_all(deps, env, info, spender, approved).map_err(Error::from)
+            lb_token::approve_for_all(deps, info, spender, approved).map_err(Error::from)
+        }
+        ExecuteMsg::CreateViewingKey { entropy, .. } => {
+            lb_token::create_viewing_key(deps, &env, &info, entropy).map_err(Error::from)
+        }
+        ExecuteMsg::SetViewingKey { key, .. } => Ok(lb_token::set_viewing_key(deps, &info, &key)),
+        ExecuteMsg::RevokePermit { permit_name, .. } => {
+            Ok(lb_token::revoke_permit(deps, &info, &permit_name))
         }
 
         // not in joe-v2
         ExecuteMsg::SetContractStatus { contract_status } => {
-            let state = STATE.load(deps.storage)?;
-            validate_admin(
-                &deps.querier,
-                AdminPermissions::ShadeSwapAdmin,
-                &info.sender,
-                &state.admin_auth.into(),
-            )?;
-            CONTRACT_STATUS.save(deps.storage, &contract_status)?;
-
-            Ok(Response::default().add_attribute("new_status", contract_status.to_string()))
-        } // ExecuteMsg::Receive(msg) => {
-          //     let checked_addr = deps.api.addr_validate(&msg.from)?;
-          //     receiver_callback(deps, env, info, checked_addr, msg.amount, msg.msg)
-          // }
+            set_contract_status(deps, info, contract_status)
+        }
+        ExecuteMsg::FinishPayout {} => finish_payout(deps, &env, &info),
     }
 }
 
-// TODO: I think we should remove this! The swap function should always be called by the lb-router.
-// Users send tokens to the router, then it transfer tokens to the lb-pair.
+/// Both payments are done, so the pair is open again.
+fn finish_payout(deps: DepsMut, env: &Env, info: &MessageInfo) -> Result<Response> {
+    if info.sender != env.contract.address {
+        return Err(Error::OnlySelf);
+    }
+    match PENDING.may_load(deps.storage)? {
+        Some(Pending::Payout) => PENDING.remove(deps.storage),
+        _ => return Err(Error::InvalidInput),
+    }
+    Ok(Response::new())
+}
 
-// pub fn receiver_callback(
-//     deps: DepsMut,
-//     env: Env,
-//     info: MessageInfo,
-//     _from: Addr,
-//     _amount: Uint128,
-//     msg: Option<Binary>,
-// ) -> Result<Response> {
-//     let msg = msg.ok_or(Error::ReceiverMsgEmpty)?;
-//
-//     let response = match from_binary(&msg)? {
-//         InvokeMsg::Swap { swap_for_y, to } => {
-//             // this check needs to be here instead of in execute() because it is impossible to (cleanly) distinguish between swaps and lp withdraws until this point
-//             // if contract_status is FreezeAll, this fn will never be called, so only need to check LpWithdrawOnly here
-//             if CONTRACT_STATUS.load(deps.storage)? == ContractStatus::LpWithdrawOnly {
-//                 return Err(Error::TransactionBlock());
-//             }
-//
-//             if info.sender != TOKEN_X.load(deps.storage)?.unique_key()
-//                 && info.sender != TOKEN_Y.load(deps.storage)?.unique_key()
-//             {
-//                 return Err(Error::NoMatchingTokenInPair);
-//             }
-//
-//             swap(deps, env, info, swap_for_y, to)?
-//         }
-//     };
-//     Ok(response)
-// }
+/// Returns an error if the contract status does not allow this message at the moment.
+fn check_status(deps: Deps, msg: &ExecuteMsg) -> Result<()> {
+    let status = CONTRACT_STATUS.load(deps.storage)?;
+
+    let allowed = match msg {
+        ExecuteMsg::Swap { .. }
+        | ExecuteMsg::Mint { .. }
+        | ExecuteMsg::BatchTransferFrom { .. }
+        | ExecuteMsg::IncreaseOracleLength { .. } => status == ContractStatus::Active,
+
+        ExecuteMsg::Burn { .. }
+        | ExecuteMsg::ApproveForAll { .. }
+        | ExecuteMsg::CollectProtocolFees {} => status != ContractStatus::FreezeAll,
+
+        ExecuteMsg::SetStaticFeeParameters { .. }
+        | ExecuteMsg::SetHooksParameters { .. }
+        | ExecuteMsg::ForceDecay {}
+        | ExecuteMsg::UpdateCodeHashes { .. }
+        | ExecuteMsg::CreateViewingKey { .. }
+        | ExecuteMsg::SetViewingKey { .. }
+        | ExecuteMsg::RevokePermit { .. }
+        | ExecuteMsg::SetContractStatus { .. }
+        | ExecuteMsg::FinishPayout {} => true,
+    };
+
+    if allowed {
+        Ok(())
+    } else {
+        Err(Error::TransactionBlock)
+    }
+}
+
+#[entry_point]
+pub fn reply(deps: DepsMut, env: Env, msg: Reply) -> Result<Response> {
+    let pending = PENDING.load(deps.storage)?;
+    PENDING.remove(deps.storage);
+
+    match (msg.id, pending) {
+        (BEFORE_HOOK_REPLY_ID, Pending::Action { sender, msg }) => {
+            let info = MessageInfo {
+                sender,
+                funds: vec![],
+            };
+            run(deps, env, info, msg)
+        }
+        _ => Err(Error::UnknownReplyId { id: msg.id }),
+    }
+}
 
 #[entry_point]
 pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary> {
@@ -305,7 +255,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary> {
         QueryMsg::GetBinStep {} => to_binary(&get_bin_step(deps)?),
         QueryMsg::GetReserves {} => to_binary(&get_reserves(deps)?),
         QueryMsg::GetActiveId {} => to_binary(&get_active_id(deps)?),
-        QueryMsg::GetBin { id } => to_binary(&get_bin(deps, id)?),
+        QueryMsg::GetBin { id } => to_binary(&get_bin(deps, id)),
         QueryMsg::GetNextNonEmptyBin { swap_for_y, id } => {
             to_binary(&get_next_non_empty_bin(deps, swap_for_y, id)?)
         }
@@ -329,130 +279,136 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary> {
         } => to_binary(&get_swap_out(deps, env, amount_in.u128(), swap_for_y)?),
 
         // lb-token
-        QueryMsg::Name {} => to_binary(&name()),
-        QueryMsg::Symbol {} => to_binary(&symbol()),
-        QueryMsg::TotalSupply { id } => to_binary(&total_supply(deps, id)),
-        QueryMsg::BalanceOf { account, id } => to_binary(&balance_of(deps, account, id)),
-        QueryMsg::BalanceOfBatch { accounts, ids } => {
-            to_binary(&balance_of_batch(deps, accounts, ids)?)
+        QueryMsg::Name {} => to_binary(&lb_token::name()),
+        QueryMsg::Symbol {} => to_binary(&lb_token::symbol()),
+        QueryMsg::TotalSupply { id } => to_binary(&lb_token::total_supply(deps.storage, id)),
+        QueryMsg::BalanceOf { account, key, id } => {
+            let account = lb_token::authenticate(deps, &account, &key)?;
+            private(&lb_token::balance_of(deps.storage, &account, id))
         }
-        QueryMsg::IsApprovedForAll { owner, spender } => {
-            to_binary(&is_approved_for_all(deps, owner, spender))
+        QueryMsg::BalanceOfBatch { account, key, ids } => {
+            let account = lb_token::authenticate(deps, &account, &key)?;
+            private(&lb_token::balance_of_batch(deps.storage, &account, &ids))
+        }
+        QueryMsg::UserBalances {
+            account,
+            key,
+            page,
+            page_size,
+        } => {
+            let account = lb_token::authenticate(deps, &account, &key)?;
+            private(&lb_token::user_balances(
+                deps.storage,
+                &account,
+                page,
+                page_size,
+            )?)
+        }
+        QueryMsg::IsApprovedForAll {
+            owner,
+            key,
+            spender,
+        } => {
+            let owner = lb_token::authenticate(deps, &owner, &key)?;
+            let spender = deps.api.addr_validate(&spender)?;
+            private(&lb_token::is_approved_for_all(
+                deps.storage,
+                &owner,
+                &spender,
+            ))
+        }
+        QueryMsg::WithPermit { permit, query } => {
+            Ok(lb_token::query_with_permit(deps, &env, permit, query)?)
         }
 
         // not in joe-v2
-        QueryMsg::GetLbToken {} => to_binary(&get_lb_token(deps)?), // TODO: delete
-        QueryMsg::GetLbTokenSupply { id } => to_binary(&total_supply(deps, id)), // TODO: delete
-        QueryMsg::GetBins { ids } => to_binary(&get_bins(deps, ids)?),
+        QueryMsg::GetContractStatus {} => to_binary(&get_contract_status(deps)?),
+        QueryMsg::GetBins { ids } => to_binary(&get_bins(deps, ids)),
         QueryMsg::GetAllBins {
             id,
             page,
             page_size,
-        } => to_binary(&get_all_bins(deps, env, page, page_size, id)?),
+        } => to_binary(&get_all_bins(deps, env, page, page_size, id)),
     }
     .map_err(Error::StdError)
 }
 
-#[entry_point]
-pub fn reply(deps: DepsMut, env: Env, msg: Reply) -> Result<Response> {
-    match (msg.id, msg.result) {
-        (INSTANTIATE_LB_TOKEN_REPLY_ID, SubMsgResult::Ok(s)) => match s.data {
-            Some(x) => {
-                // TODO: decide which way I like best
-                // Is the string returned a JSON encoded string?
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmwasm_std::{
+        testing::{mock_dependencies, mock_env, mock_info},
+        Addr, SubMsgResponse, SubMsgResult,
+    };
 
-                // let contract_address_string = &String::from_utf8(x.to_vec())?;
-                // let trimmed_str = contract_address_string.trim_matches('\"');
-                // let address = deps.api.addr_validate(trimmed_str)?;
+    #[test]
+    fn a_reply_must_fit_what_the_pair_waits_for() {
+        let reply_with = |deps: DepsMut, id| {
+            let result = SubMsgResult::Ok(SubMsgResponse {
+                events: vec![],
+                data: None,
+            });
+            reply(deps, mock_env(), Reply { id, result })
+        };
+        let mut deps = mock_dependencies();
+        reply_with(deps.as_mut(), BEFORE_HOOK_REPLY_ID).expect_err("it waits for nothing");
 
-                // let address: String = from_binary(&x)?;
-                // let address: Addr = deps.api.addr_validate(&address)?;
-
-                // let address = deps.api.addr_validate(std::str::from_utf8(&x)?)?;
-
-                let address = deps.api.addr_validate(&from_binary::<String>(&x)?)?;
-                let code_hash = EPHEMERAL_LB_TOKEN.load(deps.storage)?.code_hash;
-
-                LB_TOKEN.save(deps.storage, &ContractInfo { address, code_hash })?;
-
-                let response =
-                    Response::new().set_data(env.contract.address.to_string().as_bytes());
-
-                Ok(response)
-            }
-            None => Err(Error::ReplyDataMissing),
-        },
-        (FLASH_LOAN_REPLY_ID, SubMsgResult::Err(_error_message)) => {
-            // TODO: should we include the receiver contract's error message in ours?
-            Err(Error::FlashLoanCallbackFailed)
+        let action = Pending::Action {
+            sender: Addr::unchecked("alice"),
+            msg: ExecuteMsg::ForceDecay {},
+        };
+        for (id, pending) in [(BEFORE_HOOK_REPLY_ID, &Pending::Payout), (99, &action)] {
+            PENDING.save(deps.as_mut().storage, pending).unwrap();
+            let error = reply_with(deps.as_mut(), id).unwrap_err();
+            assert!(matches!(error, Error::UnknownReplyId { id: found } if found == id));
         }
-        (FLASH_LOAN_REPLY_ID, SubMsgResult::Ok(s)) => match s.data {
-            Some(r_data) => {
-                if r_data != constants::CALLBACK_SUCCESS {
-                    return Err(Error::FlashLoanCallbackFailed);
-                }
 
-                let token_x = TOKEN_X.load(deps.storage)?;
-                let token_y = TOKEN_Y.load(deps.storage)?;
-                let viewing_key = VIEWING_KEY.load(deps.storage)?;
+        // only actions of users have hooks
+        PENDING.save(deps.as_mut().storage, &action).unwrap();
+        let error = reply_with(deps.as_mut(), BEFORE_HOOK_REPLY_ID).unwrap_err();
+        assert!(matches!(error, Error::InvalidInput));
+    }
 
-                let token_x_balance = token_x.query_balance(
-                    deps.as_ref(),
-                    env.contract.address.to_string(),
-                    viewing_key.to_string(),
-                )?;
-                let token_y_balance = token_y.query_balance(
-                    deps.as_ref(),
-                    env.contract.address.to_string(),
-                    viewing_key.to_string(),
-                )?;
-
-                // NOTE: This is written to match the original, but in our case it only encodes the token balances.
-                let balances_after =
-                    [0u8; 32].received(token_x_balance.u128(), token_y_balance.u128());
-
-                let EphemeralFlashLoan {
-                    reserves_before,
-                    total_fees,
-                    sender,
-                    receiver,
-                    amounts,
-                } = EPHEMERAL_FLASH_LOAN.load(deps.storage)?;
-
-                // TODO: check that this explicit type of lt or gt is being used elsewhere
-                if PackedUint128Math::lt(&balances_after, reserves_before.add(total_fees)?) {
-                    return Err(Error::FlashLoanInsufficientAmount);
-                }
-
-                let fees_received = balances_after.sub(reserves_before)?;
-
-                RESERVES.save(deps.storage, &balances_after)?;
-                PROTOCOL_FEES.update(deps.storage, |protocol_fees| -> StdResult<_> {
-                    protocol_fees
-                        .add(fees_received)
-                        .map_err(|e| StdError::GenericErr { msg: e.to_string() })
-                })?;
-
-                let parameters = PARAMETERS.load(deps.storage)?;
-
-                let event = Event::flash_loan(
-                    &sender,
-                    &receiver,
-                    parameters.get_active_id(),
-                    &amounts,
-                    &fees_received,
-                    &fees_received,
-                );
-
-                // TODO: Hooks
-                //     Hooks.afterFlashLoan(hooksParameters, msg.sender, address(receiver), totalFees, feesReceived);
-
-                let response = Response::new().add_event(event);
-
-                Ok(response)
+    #[test]
+    fn only_the_pair_itself_can_finish_a_payout() {
+        let mut deps = mock_dependencies();
+        let env = mock_env();
+        CONTRACT_STATUS
+            .save(&mut deps.storage, &ContractStatus::Active)
+            .unwrap();
+        let mut finish = |sender: &str, pending: Option<Pending>| {
+            match pending {
+                Some(pending) => PENDING.save(&mut deps.storage, &pending).unwrap(),
+                None => PENDING.remove(&mut deps.storage),
             }
-            None => Err(Error::ReplyDataMissing),
-        },
-        _ => Err(Error::UnknownReplyId { id: msg.id }),
+            let info = mock_info(sender, &[]);
+            let result = execute(
+                deps.as_mut(),
+                env.clone(),
+                info,
+                ExecuteMsg::FinishPayout {},
+            );
+            (result, PENDING.may_load(&deps.storage).unwrap())
+        };
+        let action = Pending::Action {
+            sender: Addr::unchecked("alice"),
+            msg: ExecuteMsg::ForceDecay {},
+        };
+        let itself = env.contract.address.as_str();
+
+        let (result, left) = finish("alice", Some(Pending::Payout));
+        assert!(matches!(result, Err(Error::OnlySelf)));
+        assert_eq!(left, Some(Pending::Payout));
+        assert!(matches!(finish("alice", None).0, Err(Error::OnlySelf)));
+
+        // it does not end the wait for a hook
+        let (result, left) = finish(itself, Some(action.clone()));
+        assert!(matches!(result, Err(Error::InvalidInput)));
+        assert_eq!(left, Some(action));
+        assert!(matches!(finish(itself, None).0, Err(Error::InvalidInput)));
+
+        let (result, left) = finish(itself, Some(Pending::Payout));
+        assert_eq!(result.unwrap(), Response::new());
+        assert_eq!(left, None);
     }
 }

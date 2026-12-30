@@ -143,6 +143,80 @@ secretcli tx compute execute secret1foobar '{
 }'
 ```
 
+### swap_tokens_for_exact_tokens
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "swap_tokens_for_exact_tokens": {
+    "amount_out": "950000",
+    "amount_in_max": "1000000",
+    "path": {
+      "pair_bin_steps": [
+        100
+      ],
+      "versions": [
+        "v2_2"
+      ],
+      "token_path": [
+        {
+          "custom_token": {
+            "contract_addr": "secret1...foobar",
+            "token_code_hash": "0123456789ABCDEF"
+          }
+        },
+        {
+          "custom_token": {
+            "contract_addr": "secret1...foobar",
+            "token_code_hash": "0123456789ABCDEF"
+          }
+        }
+      ]
+    },
+    "to": "secret1...sender",
+    "deadline": "1739317404"
+  }
+}'
+```
+
+### remove_liquidity
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "remove_liquidity": {
+    "token_x": {
+      "address": "secret1...foobar",
+      "code_hash": "0123456789ABCDEF"
+    },
+    "token_y": {
+      "address": "secret1...foobar",
+      "code_hash": "0123456789ABCDEF"
+    },
+    "bin_step": 100,
+    "amount_x_min": "950000",
+    "amount_y_min": "950000",
+    "ids": [
+      8388608
+    ],
+    "amounts": [
+      "1000000"
+    ],
+    "to": "secret1...sender",
+    "deadline": "1739317404"
+  }
+}'
+```
+
+### register
+
+```sh
+secretcli tx compute execute secret1foobar '{
+  "register": {
+    "address": "secret1...foobar",
+    "code_hash": "0123456789ABCDEF"
+  }
+}'
+```
+
 ## Query Messages with responses
 
 ### get_factory
